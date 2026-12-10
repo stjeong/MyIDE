@@ -58,6 +58,18 @@ public partial class MainWindow
             Status.Text = "Startup 프로젝트를 저장할 수 없습니다.";
     }
 
+    // Saves every file that is being edited; false when one could not be saved.
+    private bool SaveAllEditors()
+    {
+        var saved = new HashSet<object>();
+        foreach (var open in AllTabs().Select(tab => tab.Tag).OfType<EditorTab>().ToArray())
+        {
+            if (open.Editor.IsModified && saved.Add(open.Editor.Document) && !SaveEditorFile(open))
+                return false;
+        }
+        return true;
+    }
+
     // Builds the solution and starts its startup project; debug: under a debugger, which is
     // netcoredbg for a .NET (Core) program and FxDebug of this program for a .NET Framework one.
     private async Task RunStartupProjectAsync(bool debug = false)
@@ -105,12 +117,8 @@ public partial class MainWindow
         }
 
         // What runs is what is on disk and built from it.
-        var saved = new HashSet<object>();
-        foreach (var open in AllTabs().Select(tab => tab.Tag).OfType<EditorTab>().ToArray())
-        {
-            if (open.Editor.IsModified && saved.Add(open.Editor.Document) && !SaveEditorFile(open))
-                return;
-        }
+        if (!SaveAllEditors())
+            return;
         if (!await RunBuildActionAsync(new MenuItem { Tag = solution.Root, CommandParameter = nameof(ProjectAction.Build) }) ||
             closing || activeSolution != solution)
             return;

@@ -164,7 +164,9 @@ public partial class MainWindow
         var (bar, picker) = CreateProjectPicker();
         bar.SetResourceReference(Border.BackgroundProperty, "Brush252C39");
         DockPanel.SetDock(bar, Dock.Top);
-        var content = new DockPanel { Children = { bar, editor } };
+        var status = EditorStatusBar.Create(editor, path, file.Encoding);
+        DockPanel.SetDock(status, Dock.Bottom);
+        var content = new DockPanel { Children = { bar, status, editor } };
         var document = new EditorTab(path, editor, file.Encoding, caption, csharp) { ProjectPicker = picker };
         picker.SelectionChanged += (_, _) => ChooseProject(document);
         var tab = new TabItem { Content = content, ToolTip = path, Tag = document };

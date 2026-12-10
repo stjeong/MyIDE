@@ -179,13 +179,35 @@
                         </DockPanel>
                         <!-- The headings of the columns of the rows below; the widths are those of the row template. -->
                         <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Brush252C39}" BorderThickness="0,1,0,1" Padding="0,2">
-                            <DockPanel Margin="9,0,0,0">
-                                <TextBlock DockPanel.Dock="Left" Text="유형" Width="64" Foreground="{DynamicResource BrushB8C0CF}"/>
-                                <TextBlock DockPanel.Dock="Left" Text="Code" Width="78" Foreground="{DynamicResource BrushB8C0CF}"/>
-                                <TextBlock DockPanel.Dock="Right" Text="Project · 위치" Margin="12,0,12,0" TextAlignment="Right"
-                                           Foreground="{DynamicResource BrushB8C0CF}"/>
-                                <TextBlock Text="메시지" Foreground="{DynamicResource BrushB8C0CF}"/>
-                            </DockPanel>
+                            <!-- Dragging the line between two headings changes their widths, and the rows follow. -->
+                            <Grid Margin="9,0,12,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="64" MinWidth="30"/>
+                                    <ColumnDefinition Width="78" MinWidth="30"/>
+                                    <ColumnDefinition Width="*" MinWidth="60"/>
+                                    <ColumnDefinition Width="220" MinWidth="40"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="ProblemKindHeader" Grid.Column="0">
+                                    <TextBlock Text="유형" Foreground="{DynamicResource BrushB8C0CF}" TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                                <Border x:Name="ProblemCodeHeader" Grid.Column="1">
+                                    <TextBlock Text="Code" Foreground="{DynamicResource BrushB8C0CF}" TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                                <TextBlock Grid.Column="2" Text="메시지" Foreground="{DynamicResource BrushB8C0CF}" TextTrimming="CharacterEllipsis"/>
+                                <Border x:Name="ProblemLocationHeader" Grid.Column="3">
+                                    <TextBlock Text="Project · 위치" Margin="10,0,0,0" Foreground="{DynamicResource BrushB8C0CF}"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                                <GridSplitter Grid.Column="0" Width="7" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                                              Background="Transparent" BorderBrush="{DynamicResource Brush252C39}" BorderThickness="0,0,1,0"
+                                              ResizeBehavior="CurrentAndNext" Focusable="False" ToolTip="끌어서 너비 조절"/>
+                                <GridSplitter Grid.Column="1" Width="7" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                                              Background="Transparent" BorderBrush="{DynamicResource Brush252C39}" BorderThickness="0,0,1,0"
+                                              ResizeBehavior="CurrentAndNext" Focusable="False" ToolTip="끌어서 너비 조절"/>
+                                <GridSplitter Grid.Column="3" Width="7" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                              Background="Transparent" BorderBrush="{DynamicResource Brush252C39}" BorderThickness="1,0,0,0"
+                                              ResizeBehavior="PreviousAndCurrent" Focusable="False" ToolTip="끌어서 너비 조절"/>
+                            </Grid>
                         </Border>
                         <ListBox x:Name="ErrorList" Background="Transparent" BorderThickness="0"
                                  Foreground="{DynamicResource BrushEDF0F6}" HorizontalContentAlignment="Stretch"
@@ -200,11 +222,16 @@
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <DockPanel Margin="4,1,0,1" ToolTip="{Binding Message}">
-                                        <TextBlock x:Name="ProblemKind" DockPanel.Dock="Left" Text="{Binding Kind}" Width="64"
+                                        <TextBlock x:Name="ProblemKind" DockPanel.Dock="Left" Text="{Binding Kind}"
+                                                   Width="{Binding ActualWidth, ElementName=ProblemKindHeader}" TextTrimming="CharacterEllipsis"
                                                    Foreground="{DynamicResource BrushF0606A}"/>
-                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Code}" Width="78" FontFamily="Consolas"/>
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Location}" Margin="12,0,6,0"
-                                                   TextAlignment="Right" Foreground="{DynamicResource BrushB8C0CF}"/>
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Code}" FontFamily="Consolas"
+                                                   Width="{Binding ActualWidth, ElementName=ProblemCodeHeader}" TextTrimming="CharacterEllipsis"/>
+                                        <Border DockPanel.Dock="Right" Margin="0,0,6,0"
+                                                Width="{Binding ActualWidth, ElementName=ProblemLocationHeader}">
+                                            <TextBlock Text="{Binding Location}" Margin="10,0,0,0" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource BrushB8C0CF}" ToolTip="{Binding Location}"/>
+                                        </Border>
                                         <Button x:Name="FixButton" DockPanel.Dock="Right" Content="해결" Padding="8,0" Margin="8,0,0,0"
                                                 Visibility="Collapsed" Click="FixProblem" ToolTip="{Binding FixHint}"
                                                 AutomationProperties.Name="해결"/>

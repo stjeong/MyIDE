@@ -47,6 +47,12 @@ public partial class MainWindow
         // Ctrl+Shift+Q builds the whole solution, as "Build Solution" of its node does.
         if (key == Key.Q && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
+            // What is built is what is on disk: the files being edited are saved first.
+            if ((activeSolution is not null || folderProject is not null) && projectOperation is null && !SaveAllEditors())
+            {
+                e.Handled = true;
+                return;
+            }
             if (activeSolution is { } solution)
             {
                 e.Handled = true;

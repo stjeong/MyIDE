@@ -29,6 +29,11 @@ public partial class MainWindow
             isSolution && action == ProjectAction.Publish)
             return false;
 
+        // Before anything is asked about the projects: whether one is up to date is judged from the
+        // files on disk, so the files being edited are saved first. Clean builds nothing.
+        if (action != ProjectAction.Clean && !SaveAllEditors())
+            return false;
+
         var configuration = ConfigurationPicker.SelectedItem is SolutionConfiguration selected &&
             PlatformPicker.SelectedItem is string platform
             ? new BuildConfiguration(selected.Name, platform)

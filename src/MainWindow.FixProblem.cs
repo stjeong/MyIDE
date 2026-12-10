@@ -20,6 +20,16 @@ public partial class MainWindow
             return;
         if (problem.MissingSdk is { } sdk)
         {
+            if (sdk.Length == 0)
+            {
+                Status.Text = "설치할 .NET SDK 버전을 확인하는 중…";
+                sdk = await LatestSdkAsync(problem.File) ?? "";
+                if (sdk.Length == 0)
+                {
+                    Status.Text = "설치할 .NET SDK 버전을 확인할 수 없습니다.";
+                    return;
+                }
+            }
             await InstallSdkAsync(sdk);
             return;
         }

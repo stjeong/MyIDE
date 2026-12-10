@@ -25,12 +25,21 @@ internal sealed record BuildProblem(bool IsProject, string Code, string Message,
                                          MissingSdk is not null);
 
     // The version of the .NET SDK a project could not be read without: the one its global.json asks
-    // for and the dotnet command did not find. Null for any other row.
-    public string? MissingSdk => Code == "LOAD" && Message.Contains("A compatible .NET SDK was not found", StringComparison.Ordinal) &&
-        Regex.Match(Message, @"Requested SDK version:\s*(\d+\.\d+\.\d+[0-9A-Za-z.\-]*)") is { Success: true } match
-            ? match.Groups[1].Value : null;
+    // for and the dotnet command did not find. Empty when the command found no SDK at all, and the
+    // version is to be chosen from the project. Null for any other row.
+    public string? MissingSdk => Code != "LOAD" ? null
+        : Message.Contains("A compatible .NET SDK was not found", StringComparison.Ordinal) &&
+          Regex.Match(Message, @"Requested SDK version:\s*(\d+\.\d+\.\d+[0-9A-Za-z.\-]*)") is { Success: true } match
+            ? match.Groups[1].Value
+            : Message.Contains("No .NET SDKs were found", StringComparison.Ordinal) ||
+              Message.Contains("A compatible .NET SDK was not found", StringComparison.Ordinal) ? "" : null;
 
-    public string FixHint => MissingSdk is { } version ? $".NET SDK {version}을 내려받아 설치합니다." : "dotnet restore를 실행합니다.";
+    public string FixHint => MissingSdk switch
+    {
+        null => "dotnet restore를 실행합니다.",
+        "" => "프로젝트에 맞는 .NET SDK를 내려받아 설치합니다.",
+        var version => $".NET SDK {version}을 내려받아 설치합니다."
+    };
 
     public bool IsOf(string project) => Projects.Contains(project, StringComparer.OrdinalIgnoreCase);
 
