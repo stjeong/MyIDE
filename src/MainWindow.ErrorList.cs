@@ -22,6 +22,7 @@ internal sealed record BuildProblem(bool IsProject, string Code, string Message,
     // was removed after the restore. Restoring the packages of the project settles both.
     public bool CanFix => !IsProject && (Code.Equals("NETSDK1112", StringComparison.OrdinalIgnoreCase) ||
                                          Code.Equals("NETSDK1064", StringComparison.OrdinalIgnoreCase) ||
+                                         Code.Equals("NETSDK1147", StringComparison.OrdinalIgnoreCase) ||
                                          MissingSdk is not null);
 
     // The version of the .NET SDK a project could not be read without: the one its global.json asks
@@ -34,9 +35,12 @@ internal sealed record BuildProblem(bool IsProject, string Code, string Message,
             : Message.Contains("No .NET SDKs were found", StringComparison.Ordinal) ||
               Message.Contains("A compatible .NET SDK was not found", StringComparison.Ordinal) ? "" : null;
 
+    // What dotnet is told to do about the row: NETSDK1147 names workloads that are not installed.
+    public string FixCommand => Code.Equals("NETSDK1147", StringComparison.OrdinalIgnoreCase) ? "workload restore" : "restore";
+
     public string FixHint => MissingSdk switch
     {
-        null => "dotnet restore를 실행합니다.",
+        null => $"dotnet {FixCommand}를 실행합니다.",
         "" => "프로젝트에 맞는 .NET SDK를 내려받아 설치합니다.",
         var version => $".NET SDK {version}을 내려받아 설치합니다."
     };

@@ -10,7 +10,7 @@ namespace MyIDE;
 // "해결" beside an error of the list that a command is known to settle; for a project that needs
 // a .NET SDK that is not installed, its installer. NETSDK1112, a runtime pack
 // that was not downloaded, and NETSDK1064, a package that was not found: "dotnet restore" of the
-// projects that reported it.
+// projects that reported it. NETSDK1147, workloads that are not installed: "dotnet workload restore".
 public partial class MainWindow
 {
     private async void FixProblem(object sender, RoutedEventArgs e)
@@ -34,6 +34,9 @@ public partial class MainWindow
             return;
         }
 
+        // "dotnet restore", or "dotnet workload restore" for workloads that are not installed.
+        var command = "dotnet " + problem.FixCommand;
+
         // The projects the row names, or else the whole solution.
         var solution = activeSolution;
         var targets = problem.Projects
@@ -47,7 +50,7 @@ public partial class MainWindow
             targets.Add(solutionPath);
         if (targets.Count == 0)
         {
-            Status.Text = "dotnet restore를 실행할 프로젝트를 찾을 수 없습니다.";
+            Status.Text = $"{command}를 실행할 프로젝트를 찾을 수 없습니다.";
             return;
         }
 
@@ -57,7 +60,7 @@ public partial class MainWindow
         var lines = new ConcurrentQueue<string>();
         BuildOutputTab.Content = "빌드 출력 ⌛";
         ShowBuildOutput();
-        Status.Text = "dotnet restore 실행 중…";
+        Status.Text = $"{command} 실행 중…";
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         timer.Tick += (_, _) => Drain();
         timer.Start();
@@ -66,7 +69,7 @@ public partial class MainWindow
         {
             foreach (var target in targets)
             {
-                lines.Enqueue($"> dotnet restore \"{target}\"");
+                lines.Enqueue($"> {command} \"{target}\"");
                 var start = new ProcessStartInfo("dotnet")
                 {
                     WorkingDirectory = Path.GetDirectoryName(target)!, UseShellExecute = false, CreateNoWindow = true,
@@ -76,7 +79,8 @@ public partial class MainWindow
                 start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
                 if (!ProjectBuild.UseMsBuildServer)
                     start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-                start.ArgumentList.Add("restore");
+                foreach (var word in problem.FixCommand.Split(' '))
+                    start.ArgumentList.Add(word);
                 start.ArgumentList.Add(target);
                 var result = await Task.Run(async () =>
                 {
@@ -105,19 +109,19 @@ public partial class MainWindow
                             lines.Enqueue(line);
                     }
                 }, token);
-                lines.Enqueue($"dotnet restore · 종료 코드 {result}");
+                lines.Enqueue($"{command} · 종료 코드 {result}");
                 if (result != 0)
                     failed++;
             }
             if (!closing)
-                Status.Text = failed == 0 ? "dotnet restore 완료 · 다시 빌드하세요." : $"dotnet restore 실패 ({failed}개)";
+                Status.Text = failed == 0 ? $"{command} 완료 · 다시 빌드하세요." : $"{command} 실패 ({failed}개)";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             lines.Enqueue(error.Message);
             if (!closing)
-                Status.Text = "dotnet restore 실패";
+                Status.Text = $"{command} 실패";
         }
         finally
         {

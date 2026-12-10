@@ -233,7 +233,8 @@ public partial class MainWindow
         {
             var name = (string)action.CommandParameter;
             var visible = isProject && !node.IsUnloaded || isSolution && name != nameof(ProjectAction.Publish);
-            action.Header = isSolution ? $"{name} Solution" : name;
+            // The build of the solution is what Ctrl+Shift+Q starts.
+            action.Header = !isSolution ? name : name == "Build" ? "Build Solution (Ctrl + Shift + Q)" : $"{name} Solution";
             action.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             action.IsEnabled = projectOperation is null && !renaming;
             action.Tag = visible ? node : null;
