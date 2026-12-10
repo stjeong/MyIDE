@@ -341,6 +341,13 @@ public partial class MainWindow : Window
             RestoreExplorerSelection(SolutionTree.IsKeyboardFocusWithin);
             pendingSelection = null;
             Status.Text = $"{solution.Projects.Count}개 C# 프로젝트 · 읽기 실패 {failures}개";
+            // The list of a solution opened before is not this one's.
+            ResetProblems();
+            if (failures > 0)
+            {
+                ShowBottomPane(findResults: false);
+                ErrorListTab.IsChecked = true;
+            }
             if (!historySaved)
                 Status.Text += " · 최근 솔루션 저장 실패";
             if (!stateSaved)

@@ -111,6 +111,7 @@ public partial class MainWindow
         problemRows.Clear();
         ErrorList.ItemsSource ??= problems;
         FilterProblems(ErrorList, new RoutedEventArgs());
+        ShowLoadProblems();
         ShowProblemSummary();
     }
 
@@ -198,6 +199,31 @@ public partial class MainWindow
             ShowBottomPane(findResults: false);
             ErrorListTab.IsChecked = true;
         }
+    }
+
+    // What marks the row of a project that could not be read, in place of the code of an error.
+    private const string LoadProblemCode = "LOAD";
+
+    // A row for each project of the solution that could not be read, with the reason; a double click
+    // opens the project file. Rows are only added: the list is emptied when a build begins, and
+    // then they are put back, as the project is still unreadable.
+    private void ShowLoadProblems()
+    {
+        if (activeSolution is not { } solution)
+            return;
+        ErrorList.ItemsSource ??= problems;
+        var added = false;
+        foreach (var project in solution.Projects)
+        {
+            if (project.IsUnloaded || project.Children is not [{ Icon: "!", PathHint: { } reason }] ||
+                problems.Any(item => item.Code == LoadProblemCode && item.Project == project.Name))
+                continue;
+            problems.Add(new BuildProblem(false, LoadProblemCode, $"프로젝트를 읽을 수 없습니다: {reason.ReplaceLineEndings(" ")}",
+                project.Name, project.SourceProject?.Path, 0, 0));
+            added = true;
+        }
+        if (added)
+            ShowProblemSummary();
     }
 
     private void ShowProblemSummary()
