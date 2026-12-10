@@ -64,6 +64,7 @@ public partial class MainWindow : Window
         RefreshRecentSolutionsMenu();
         DpiChanged += (_, _) => InvalidateDpiLayout();
         Loaded += OpenStartupSolution;
+        Loaded += (_, _) => StartUpdateChecks();
         ListenForExitAll();
         // Commits, checkouts and external edits happen while another window is active.
         Activated += (_, _) => RefreshGitStatus();

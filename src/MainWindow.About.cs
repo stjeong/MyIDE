@@ -13,7 +13,8 @@ public partial class MainWindow
     private static readonly string AppVersion = ReadVersion();
 
     // What the title bar begins with: "MyIDE 0.1.155".
-    private static string AppTitle => AppVersion.Length > 0 ? $"MyIDE {AppVersion}" : "MyIDE";
+    private static string AppTitle => (AppVersion.Length > 0 ? $"MyIDE {AppVersion}" : "MyIDE") +
+        (newerRelease is { } release ? $" (새 버전 {release.Name} 있음)" : "");
 
     private static string ReadVersion()
     {

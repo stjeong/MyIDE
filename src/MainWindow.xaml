@@ -75,6 +75,8 @@
                 <MenuItem Header="설정" Click="ShowSettings"/>
             </MenuItem>
             <MenuItem Header="도움말">
+                <MenuItem Header="최신 버전 업데이트" Click="UpdateToLatest"
+                          ToolTip="GitHub에서 최신 버전을 내려받아 설치합니다."/>
                 <MenuItem Header="정보" Click="ShowAbout"/>
             </MenuItem>
         </Menu>
