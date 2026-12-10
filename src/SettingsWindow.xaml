@@ -17,6 +17,9 @@
                     <CheckBox x:Name="MsBuildServerOption" Content="빌드에 MSBuild 서버 사용" Margin="0,10,0,0"
                               Foreground="{DynamicResource BrushEDF0F6}"
                               ToolTip="끄면 빌드 프로세스에 DOTNET_CLI_USE_MSBUILD_SERVER=0을 지정합니다. 프로젝트를 병렬로 빌드할 때 'MSBuild server unavailable' 경고가 나오지 않습니다."/>
+                    <CheckBox x:Name="RunAtStartupOption" Content="Run at startup" Margin="0,10,0,0"
+                              Foreground="{DynamicResource BrushEDF0F6}"
+                              ToolTip="Windows에 로그인할 때 MyIDE를 실행합니다. (HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)"/>
                     <GroupBox Header="Tabs" Margin="0,16,0,0" Padding="10,8" Foreground="{DynamicResource BrushEDF0F6}"
                               BorderBrush="{DynamicResource BrushControlBorder}">
                         <StackPanel>

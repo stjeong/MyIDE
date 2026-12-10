@@ -20,6 +20,7 @@ public partial class SettingsWindow : Window
         TabSizeBox.Text = tabSize.ToString();
         (insertSpaces ? InsertSpacesOption : KeepTabsOption).IsChecked = true;
         AutoOpenLastSolution.IsChecked = openLastSolution;
+        RunAtStartupOption.IsChecked = RunAtStartup.IsOn;
         ThemeNote.Text = $"문법에 따른 글자 색입니다. 지금 쓰고 있는 {(dark ? "다크" : "라이트")} 테마에 적용되며, " +
             "다른 테마의 색은 그 테마로 바꾼 뒤 따로 정합니다.";
         foreach (var item in Theme.SyntaxColors)
@@ -109,6 +110,20 @@ public partial class SettingsWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             colorBoxes[wrong.Key].Focus();
             return;
+        }
+        // Kept in the registry and not in the settings, so the box shows what Windows will do.
+        if (RunAtStartupOption.IsChecked == true != RunAtStartup.IsOn)
+        {
+            try
+            {
+                RunAtStartup.Set(RunAtStartupOption.IsChecked == true);
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException)
+            {
+                MessageBox.Show(this, $"Run at startup을 바꿀 수 없습니다: {error.Message}", "MyIDE", MessageBoxButton.OK, MessageBoxImage.Warning);
+                RunAtStartupOption.IsChecked = RunAtStartup.IsOn;
+                return;
+            }
         }
         DialogResult = true;
     }
