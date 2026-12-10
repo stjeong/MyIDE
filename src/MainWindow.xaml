@@ -196,7 +196,7 @@
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding Location}" Margin="12,0,6,0"
                                                    TextAlignment="Right" Foreground="{DynamicResource BrushB8C0CF}"/>
                                         <Button x:Name="FixButton" DockPanel.Dock="Right" Content="해결" Padding="8,0" Margin="8,0,0,0"
-                                                Visibility="Collapsed" Click="FixProblem" ToolTip="dotnet restore를 실행합니다."
+                                                Visibility="Collapsed" Click="FixProblem" ToolTip="{Binding FixHint}"
                                                 AutomationProperties.Name="해결"/>
                                         <TextBlock Text="{Binding Message}" TextTrimming="CharacterEllipsis"/>
                                     </DockPanel>

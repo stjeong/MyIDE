@@ -21,7 +21,16 @@ internal sealed record BuildProblem(bool IsProject, string Code, string Message,
     // NETSDK1112: a runtime pack was not downloaded. NETSDK1064: a package was not found, as when it
     // was removed after the restore. Restoring the packages of the project settles both.
     public bool CanFix => !IsProject && (Code.Equals("NETSDK1112", StringComparison.OrdinalIgnoreCase) ||
-                                         Code.Equals("NETSDK1064", StringComparison.OrdinalIgnoreCase));
+                                         Code.Equals("NETSDK1064", StringComparison.OrdinalIgnoreCase) ||
+                                         MissingSdk is not null);
+
+    // The version of the .NET SDK a project could not be read without: the one its global.json asks
+    // for and the dotnet command did not find. Null for any other row.
+    public string? MissingSdk => Code == "LOAD" && Message.Contains("A compatible .NET SDK was not found", StringComparison.Ordinal) &&
+        Regex.Match(Message, @"Requested SDK version:\s*(\d+\.\d+\.\d+[0-9A-Za-z.\-]*)") is { Success: true } match
+            ? match.Groups[1].Value : null;
+
+    public string FixHint => MissingSdk is { } version ? $".NET SDK {version}을 내려받아 설치합니다." : "dotnet restore를 실행합니다.";
 
     public bool IsOf(string project) => Projects.Contains(project, StringComparer.OrdinalIgnoreCase);
 

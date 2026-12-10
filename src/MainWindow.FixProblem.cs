@@ -7,7 +7,8 @@ using System.Windows.Threading;
 
 namespace MyIDE;
 
-// "해결" beside an error of the list that a command is known to settle. NETSDK1112, a runtime pack
+// "해결" beside an error of the list that a command is known to settle; for a project that needs
+// a .NET SDK that is not installed, its installer. NETSDK1112, a runtime pack
 // that was not downloaded, and NETSDK1064, a package that was not found: "dotnet restore" of the
 // projects that reported it.
 public partial class MainWindow
@@ -17,6 +18,11 @@ public partial class MainWindow
         if (sender is not FrameworkElement { DataContext: BuildProblem { CanFix: true } problem } ||
             projectOperation is not null || renaming || closing)
             return;
+        if (problem.MissingSdk is { } sdk)
+        {
+            await InstallSdkAsync(sdk);
+            return;
+        }
 
         // The projects the row names, or else the whole solution.
         var solution = activeSolution;
