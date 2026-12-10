@@ -177,6 +177,16 @@
                             <TextBlock x:Name="ErrorListSummary" Text="오류가 없습니다." VerticalAlignment="Center"
                                        Foreground="{DynamicResource BrushB8C0CF}" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
+                        <!-- The headings of the columns of the rows below; the widths are those of the row template. -->
+                        <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Brush252C39}" BorderThickness="0,1,0,1" Padding="0,2">
+                            <DockPanel Margin="9,0,0,0">
+                                <TextBlock DockPanel.Dock="Left" Text="유형" Width="64" Foreground="{DynamicResource BrushB8C0CF}"/>
+                                <TextBlock DockPanel.Dock="Left" Text="Code" Width="78" Foreground="{DynamicResource BrushB8C0CF}"/>
+                                <TextBlock DockPanel.Dock="Right" Text="Project · 위치" Margin="12,0,12,0" TextAlignment="Right"
+                                           Foreground="{DynamicResource BrushB8C0CF}"/>
+                                <TextBlock Text="메시지" Foreground="{DynamicResource BrushB8C0CF}"/>
+                            </DockPanel>
+                        </Border>
                         <ListBox x:Name="ErrorList" Background="Transparent" BorderThickness="0"
                                  Foreground="{DynamicResource BrushEDF0F6}" HorizontalContentAlignment="Stretch"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
