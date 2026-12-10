@@ -1,0 +1,197 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace MyIDE;
+
+public partial class MainWindow
+{
+    private IDebugSession? debugger;
+    private string debugName = "";
+
+    private bool CanDebug => folderProject is not null && hasRunConfiguration && solutionLoad is null && !closing;
+
+    // F5 starts a debugged run, and continues one that is stopped.
+    private void StartOrContinueDebug(object sender, RoutedEventArgs e)
+    {
+        if (debugger is null)
+        {
+            if (CanDebug)
+                RunSelectedConfiguration(debug: true);
+        }
+        else
+        {
+            debugger.Resume("continue");
+        }
+    }
+
+    private void PauseDebug(object sender, RoutedEventArgs e) => debugger?.Pause();
+
+    private void StepOver(object sender, RoutedEventArgs e) => debugger?.Resume("next");
+
+    private void StepInto(object sender, RoutedEventArgs e) => debugger?.Resume("step");
+
+    private void StepOut(object sender, RoutedEventArgs e) => debugger?.Resume("return");
+
+    private void StopDebug(object sender, RoutedEventArgs e) => debugger?.Stop();
+
+    // F10 is a system key, which a key binding does not see; so all the debug keys are read here.
+    private void DebugKeyDown(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // Ctrl+Shift+Q builds the whole solution, as "Build Solution" of its node does.
+        if (key == Key.Q && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            if (activeSolution is { } solution)
+            {
+                e.Handled = true;
+                RunBuildAction(new MenuItem { Tag = solution.Root, CommandParameter = nameof(ProjectAction.Build) }, e);
+            }
+            else if (folderProject is { Type: FolderProjectType.Go })
+            {
+                e.Handled = true;
+                RunGoBuild();
+            }
+            else if (folderProject is { Type: FolderProjectType.Python })
+            {
+                e.Handled = true;
+                RunPythonCheck();
+            }
+            return;
+        }
+        // F11 in a diff shows it on the whole screen, and back; while the debugger is stopped it steps.
+        if (key == Key.F11 && Keyboard.Modifiers == ModifierKeys.None && debugger is not { IsStopped: true } &&
+            DiffTabOf(sender) is { } diff)
+        {
+            e.Handled = true;
+            ToggleDiffFullScreen(diff);
+            return;
+        }
+        var shift = Keyboard.Modifiers == ModifierKeys.Shift;
+        if (Keyboard.Modifiers != ModifierKeys.None && !shift)
+            return;
+
+        if (key == Key.F5 && !shift && debugger is null && activeSolution is not null)
+            _ = RunStartupProjectAsync();
+        else if (key == Key.F5 && !shift && (debugger is null ? CanDebug : debugger.IsStopped))
+            StartOrContinueDebug(this, e);
+        else if (key == Key.F5 && shift && debugger is not null)
+            debugger.Stop();
+        else if (key == Key.F10 && !shift && debugger is { IsStopped: true })
+            debugger.Resume("next");
+        else if (key == Key.F11 && debugger is { IsStopped: true })
+            debugger.Resume(shift ? "return" : "step");
+        else
+            return;
+        e.Handled = true;
+    }
+
+    private void UpdateDebugUi()
+    {
+        var stopped = debugger is { IsStopped: true };
+        // Loading ends without a word to this method, so it is asked about again when the button is used.
+        DebugButton.IsEnabled = debugger is null && folderProject is not null && hasRunConfiguration;
+        ContinueButton.IsEnabled = stopped;
+        PauseButton.IsEnabled = debugger is { IsStopped: false };
+        foreach (var button in new[] { DebugButton, ContinueButton, PauseButton })
+            button.Opacity = button.IsEnabled ? 1 : 0.35;
+        DebugControls.Visibility = debugger is null ? Visibility.Collapsed : Visibility.Visible;
+        StepOverButton.IsEnabled = StepIntoButton.IsEnabled = StepOutButton.IsEnabled = stopped;
+    }
+
+    // start: the command that runs the script, with the helper of the debugger already in it.
+    private void StartDebugging(RunConfiguration configuration, IDebugSession session, ProcessStartInfo start)
+    {
+        Process console;
+        try
+        {
+            console = Process.Start(start) ?? throw new InvalidOperationException("프로세스를 시작하지 못했습니다.");
+        }
+        catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException)
+        {
+            session.Stop();
+            Status.Text = $"{configuration.Name} · 디버그를 시작하지 못했습니다.";
+            MessageBox.Show(this, error.Message, $"Debug - {configuration.Name}", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        debugger = session;
+        debugName = configuration.Name;
+        session.Failed += message =>
+        {
+            Status.Text = $"{debugName} · 디버그를 시작하지 못했습니다.";
+            MessageBox.Show(this, message, $"Debug - {debugName}", MessageBoxButton.OK, MessageBoxImage.Warning);
+        };
+        session.Stopped += (reason, error, frames) =>
+        {
+            if (!ReferenceEquals(debugger, session))
+                return;
+            ShowBottomPane(findResults: false);
+            DebugTab.IsChecked = true;
+            DebugMessage.Text = error ?? "";
+            DebugMessage.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+            DebugStack.ItemsSource = frames;
+            DebugStack.SelectedIndex = frames.Count > 0 ? 0 : -1;
+            Status.Text = reason == "exception"
+                ? $"{debugName} · 처리되지 않은 예외로 중단됨: {error}"
+                : $"{debugName} · {(reason == "pause" ? "일시 중지됨" : "중단됨")} ({frames.FirstOrDefault()?.Display})";
+            UpdateDebugUi();
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+            Activate();
+        };
+        session.Resumed += () =>
+        {
+            if (!ReferenceEquals(debugger, session))
+                return;
+            ClearDebugState();
+            Status.Text = $"{debugName} · 디버그 실행 중";
+            UpdateDebugUi();
+        };
+        session.Ended += () =>
+        {
+            console.Dispose();
+            if (!ReferenceEquals(debugger, session))
+                return;
+            debugger = null;
+            ClearDebugState();
+            if (!closing)
+            {
+                Status.Text = $"{debugName} · 디버그 종료";
+                UpdateDebugUi();
+            }
+        };
+        Status.Text = $"{debugName} · 디버그 실행 중";
+        UpdateDebugUi();
+        session.Attach(console);
+    }
+
+    private void ClearDebugState()
+    {
+        Breakpoints.SetCurrent(null);
+        DebugStack.ItemsSource = null;
+        DebugVariables.ItemsSource = null;
+        DebugMessage.Visibility = Visibility.Collapsed;
+    }
+
+    // The variables of the frame, and its line in the editor. Only the innermost frame is where the program is.
+    private async void SelectDebugFrame(object sender, SelectionChangedEventArgs e)
+    {
+        if (DebugStack.SelectedItem is not DebugFrame frame || debugger is not { IsStopped: true } session)
+            return;
+
+        DebugVariables.ItemsSource = frame.Variables;
+        if (!File.Exists(frame.File))
+            return;
+        if (DebugStack.SelectedIndex == 0)
+            Breakpoints.SetCurrent((frame.File, frame.Line));
+        var tab = await OpenPlainEditorAsync(frame.File);
+        if (tab is null || !ReferenceEquals(debugger, session) || !ReferenceEquals(DebugStack.SelectedItem, frame))
+            return;
+        if (frame.Line >= 1 && frame.Line <= tab.Editor.Document.LineCount)
+            Reveal(tab.Editor, tab.Editor.Document.GetLineByNumber(frame.Line).Offset, 0);
+    }
+}

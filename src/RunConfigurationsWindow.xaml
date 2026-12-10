@@ -1,0 +1,133 @@
+<Window x:Class="MyIDE.RunConfigurationsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Run/Debug Configurations" Width="800" Height="560" MinWidth="620" MinHeight="380"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        Background="{DynamicResource Brush202633}" Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Segoe UI" FontSize="13">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Brush373F50}" BorderThickness="0,1,0,0" Padding="12,10">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="OK" IsDefault="True" Click="Accept" MinWidth="72" Padding="8,4"/>
+                <Button Content="Cancel" IsCancel="True" MinWidth="72" Padding="8,4" Margin="8,0,0,0"/>
+                <Button x:Name="ApplyButton" Content="Apply" Click="Apply" IsEnabled="False" MinWidth="72" Padding="8,4"
+                        Margin="8,0,0,0"/>
+            </StackPanel>
+        </Border>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="240" MinWidth="160"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="*" MinWidth="300"/>
+            </Grid.ColumnDefinitions>
+            <DockPanel>
+                <Border DockPanel.Dock="Top" BorderBrush="{DynamicResource Brush373F50}" BorderThickness="0,0,0,1" Padding="4,3">
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="+" Click="Add" Width="26" Height="24" FontSize="15" Padding="0,-3,0,0"
+                                ToolTip="Add New Configuration (Insert)" AutomationProperties.Name="Add"/>
+                        <Button x:Name="RemoveButton" Content="−" Click="Remove" Width="26" Height="24" FontSize="15"
+                                Padding="0,-3,0,0" Margin="4,0,0,0" IsEnabled="False"
+                                ToolTip="Remove Configuration (Delete)" AutomationProperties.Name="Remove"/>
+                        <Button x:Name="CopyButton" Content="&#xE8C8;" FontFamily="Segoe MDL2 Assets" Click="Duplicate"
+                                Width="26" Height="24" Margin="4,0,0,0" IsEnabled="False"
+                                ToolTip="Copy Configuration (Ctrl+D)" AutomationProperties.Name="Copy"/>
+                    </StackPanel>
+                </Border>
+                <Grid>
+                    <ListBox x:Name="List" Background="Transparent" BorderThickness="0" DisplayMemberPath="Name"
+                             Foreground="{DynamicResource BrushEDF0F6}" SelectionChanged="SelectionChanged"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             AutomationProperties.Name="Run configurations"/>
+                    <StackPanel x:Name="EmptyList" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="8">
+                        <TextBlock Text="No run configurations added." HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource BrushB8C0CF}"/>
+                        <TextBlock HorizontalAlignment="Center" Margin="0,6,0,0" Foreground="{DynamicResource Brush9EAEC2}">
+                            <Hyperlink Click="Add" Foreground="{DynamicResource Brush87D7CE}">Add new...</Hyperlink>
+                            <Run Text=" Insert"/>
+                        </TextBlock>
+                    </StackPanel>
+                </Grid>
+            </DockPanel>
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{DynamicResource Brush373F50}"/>
+            <Grid Grid.Column="2">
+                <StackPanel x:Name="EmptyForm" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <TextBlock HorizontalAlignment="Center">
+                        <Hyperlink Click="Add" Foreground="{DynamicResource Brush87D7CE}">Add new run configuration...</Hyperlink>
+                    </TextBlock>
+                    <TextBlock Text="or select run configuration to edit" HorizontalAlignment="Center" Margin="0,6,0,0"
+                               Foreground="{DynamicResource BrushB8C0CF}"/>
+                </StackPanel>
+                <ScrollViewer x:Name="Form" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <Grid Margin="16,14,16,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Name" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <TextBox x:Name="NameBox" Grid.Column="1" Grid.ColumnSpan="3" Padding="4"
+                                 Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Name"/>
+
+                        <TextBlock x:Name="InterpreterLabel" Grid.Row="1" Text="Python interpreter" VerticalAlignment="Center" Margin="0,10,12,0"/>
+                        <TextBox x:Name="InterpreterBox" Grid.Row="1" Grid.Column="1" Padding="4" Margin="0,10,0,0"
+                                 Text="{Binding Interpreter, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="비워 두면 PATH의 python을 사용합니다." AutomationProperties.Name="Python interpreter"/>
+                        <Button x:Name="InterpreterList" Grid.Row="1" Grid.Column="2" Click="ListInterpreters" MinWidth="24"
+                                Margin="6,10,0,0" ToolTip="PATH에 있는 python 목록"
+                                AutomationProperties.Name="Interpreters on PATH">
+                            <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button Grid.Row="1" Grid.Column="3" Content="…" Click="BrowseInterpreter" MinWidth="30" Margin="4,10,0,0"
+                                ToolTip="python.exe 선택" AutomationProperties.Name="Browse interpreter"/>
+
+                        <TextBlock x:Name="ScriptLabel" Grid.Row="2" Text="Script path" VerticalAlignment="Center" Margin="0,10,12,0"/>
+                        <TextBox x:Name="ScriptBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Padding="4" Margin="0,10,0,0"
+                                 Text="{Binding Script, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Script path"/>
+                        <Button x:Name="ModuleList" Grid.Row="2" Grid.Column="2" Click="ListModules" MinWidth="24"
+                                Margin="6,10,0,0" Visibility="Collapsed" ToolTip="go.mod가 있는 디렉터리 목록"
+                                AutomationProperties.Name="Go modules of the project">
+                            <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
+                        </Button>
+                        <Button Grid.Row="2" Grid.Column="3" Content="…" Click="BrowseScript" MinWidth="30" Margin="4,10,0,0"
+                                ToolTip="스크립트 파일 선택" AutomationProperties.Name="Browse script"/>
+
+                        <TextBlock x:Name="ToolArgumentsLabel" Grid.Row="3" Text="Go tool arguments" VerticalAlignment="Center"
+                                   Margin="0,10,12,0" Visibility="Collapsed"/>
+                        <TextBox x:Name="ToolArgumentsBox" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="3" Padding="4" Margin="0,10,0,0"
+                                 Visibility="Collapsed" Text="{Binding ToolArguments, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="go build에 넘기는 인자. 예: -tags=dev -race -ldflags=&quot;-s -w&quot;"
+                                 AutomationProperties.Name="Go tool arguments"/>
+
+                        <TextBlock x:Name="ParametersLabel" Grid.Row="4" Text="Parameters" VerticalAlignment="Center" Margin="0,10,12,0"/>
+                        <TextBox Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" Padding="4" Margin="0,10,0,0"
+                                 Text="{Binding Parameters, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Parameters"/>
+
+                        <TextBlock Grid.Row="5" Text="Working directory" VerticalAlignment="Center" Margin="0,10,12,0"/>
+                        <TextBox Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Padding="4" Margin="0,10,0,0"
+                                 Text="{Binding WorkingDirectory, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="Working directory"/>
+                        <Button Grid.Row="5" Grid.Column="3" Content="…" Click="BrowseDirectory" MinWidth="30" Margin="4,10,0,0"
+                                ToolTip="작업 디렉터리 선택" AutomationProperties.Name="Browse working directory"/>
+
+                        <TextBlock Grid.Row="6" Text="Environment variables" VerticalAlignment="Center" Margin="0,10,12,0"/>
+                        <TextBox Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="3" Padding="4" Margin="0,10,0,0"
+                                 Text="{Binding Environment, UpdateSourceTrigger=PropertyChanged}"
+                                 AutomationProperties.Name="Environment variables"/>
+                        <TextBlock Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="3" Margin="0,4,0,0"
+                                   Text="NAME=value 형식, 여러 개는 세미콜론(;)으로 구분" Foreground="{DynamicResource Brush9EAEC2}"/>
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+    </DockPanel>
+</Window>

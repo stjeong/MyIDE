@@ -1,0 +1,48 @@
+<Window x:Class="MyIDE.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="설정" Width="520" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" ShowInTaskbar="False"
+        Background="{DynamicResource Brush202633}" Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Segoe UI" FontSize="13"
+        UseLayoutRounding="True">
+    <StackPanel Margin="14">
+        <TabControl x:Name="Pages" Background="{DynamicResource Brush151922}" BorderThickness="0" Padding="14" MinHeight="330">
+            <TabItem Header="General">
+                <StackPanel VerticalAlignment="Top">
+                    <CheckBox x:Name="AutoOpenLastSolution" Content="마지막에 열었던 솔루션 파일 자동 열기"
+                              Foreground="{DynamicResource BrushEDF0F6}"/>
+                    <CheckBox x:Name="TrackActiveItemOption" Content="Track Active Item in Solution Explorer" Margin="0,10,0,0"
+                              Foreground="{DynamicResource BrushEDF0F6}"
+                              ToolTip="선택된 편집 창의 파일을 솔루션 탐색기에서도 찾아 선택해 둡니다."/>
+                    <CheckBox x:Name="MsBuildServerOption" Content="빌드에 MSBuild 서버 사용" Margin="0,10,0,0"
+                              Foreground="{DynamicResource BrushEDF0F6}"
+                              ToolTip="끄면 빌드 프로세스에 DOTNET_CLI_USE_MSBUILD_SERVER=0을 지정합니다. 프로젝트를 병렬로 빌드할 때 'MSBuild server unavailable' 경고가 나오지 않습니다."/>
+                    <GroupBox Header="Tabs" Margin="0,16,0,0" Padding="10,8" Foreground="{DynamicResource BrushEDF0F6}"
+                              BorderBrush="{DynamicResource BrushControlBorder}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Tab size:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <TextBox x:Name="TabSizeBox" Width="60" Padding="4" MaxLength="2"/>
+                            </StackPanel>
+                            <RadioButton x:Name="InsertSpacesOption" Content="Insert spaces" GroupName="Tabs" Margin="0,10,0,0"
+                                         Foreground="{DynamicResource BrushEDF0F6}"/>
+                            <RadioButton x:Name="KeepTabsOption" Content="Keep tabs" GroupName="Tabs" Margin="0,6,0,0"
+                                         Foreground="{DynamicResource BrushEDF0F6}"/>
+                        </StackPanel>
+                    </GroupBox>
+                </StackPanel>
+            </TabItem>
+            <TabItem Header="Fonts and Colors">
+                <StackPanel>
+                    <TextBlock x:Name="ThemeNote" Foreground="{DynamicResource BrushB8C0CF}" Margin="0,0,0,10"
+                               TextWrapping="Wrap"/>
+                    <StackPanel x:Name="ColorRows"/>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="확인" IsDefault="True" Click="Accept" MinWidth="70" Padding="8,4"/>
+            <Button Content="취소" IsCancel="True" MinWidth="70" Padding="8,4" Margin="8,0,0,0"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

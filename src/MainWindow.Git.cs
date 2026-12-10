@@ -1,0 +1,745 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using ICSharpCode.AvalonEdit;
+
+namespace MyIDE;
+
+public partial class MainWindow
+{
+    private bool gitRefreshRunning;
+    private bool gitRefreshPending;
+    private GitChanges? gitChanges;
+    private bool gitBusy;
+
+    // Requests made while a refresh is running collapse into one more pass over the current tree.
+    private async void RefreshGitStatus()
+    {
+        if (gitRefreshRunning)
+        {
+            gitRefreshPending = true;
+            return;
+        }
+
+        gitRefreshRunning = true;
+        try
+        {
+            do
+            {
+                gitRefreshPending = false;
+                if (closing)
+                    break;
+                if (workspaceRoot is not { } root)
+                {
+                    ShowGitChanges(null);
+                    break;
+                }
+
+                var nodes = new List<ExplorerNode>();
+                Collect(root);
+                var paths = nodes.Select(node => node.PathHint!).ToArray();
+                var workspace = WorkspacePath!;
+                var (states, changes) = await Task.Run(async () => (
+                    await GitStatus.ReadAsync(paths, CancellationToken.None),
+                    await GitStatus.ReadChangesAsync(workspace, CancellationToken.None)));
+                if (closing)
+                    break;
+
+                for (var index = 0; index < nodes.Count; index++)
+                    nodes[index].SetGitState(states[index]);
+                SyncExplorerSearchStates();
+                if (workspaceRoot == root)
+                    ShowGitChanges(changes);
+
+                void Collect(ExplorerNode node)
+                {
+                    if (!node.IsFolder && node.PathHint is not null && node.Icon != "!")
+                        nodes.Add(node);
+                    foreach (var child in node.Children)
+                        Collect(child);
+                }
+            } while (gitRefreshPending);
+        }
+        finally
+        {
+            gitRefreshRunning = false;
+        }
+    }
+
+    // Git's own default applies when no config level sets the value, which is shown as "unset".
+    private string GitTitle => gitChanges is { } changes
+        ? $"Git Changes (autocrlf={changes.AutoCrlf ?? "unset"})" : "Git Changes";
+
+    private void ShowGitChanges(GitChanges? changes)
+    {
+        gitChanges = changes;
+        if (GitTab.IsChecked == true)
+            ExplorerTitle.Text = GitTitle;
+        GitBranch.Text = changes is null
+            ? workspaceRoot is null ? "열린 프로젝트가 없습니다." : "Git 저장소가 아닙니다."
+            : $"{changes.Branch} · {changes.Root}";
+        GitChange[] all = changes is null ? [] : [.. changes.Staged, .. changes.Files];
+        // The list is a tree written out row by row: directories and, indented below them, their files.
+        object[] rows = changes is null ? [] : [.. TreeRows(changes.Staged), .. TreeRows(changes.Files)];
+        GitChangesHeader.Visibility = all.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var selected = GitChangesList.SelectedItem as GitChange;
+        var view = new ListCollectionView(rows);
+        view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(GitChange.Group)));
+        GitChangesList.ItemsSource = view;
+        GitChangesList.SelectedItem = all.FirstOrDefault(file =>
+            file.FullPath == selected?.FullPath && file.Staged == selected.Staged);
+        UpdateCommitButton();
+    }
+
+    private sealed class FolderNode
+    {
+        public SortedDictionary<string, FolderNode> Folders { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<GitChange> Files { get; } = [];
+    }
+
+    private static IEnumerable<object> TreeRows(IReadOnlyList<GitChange> files)
+    {
+        if (files.Count == 0)
+            return [];
+
+        // Directory rows are in the group too, so the heading counts the files itself.
+        var group = $"{files[0].Section} ({files.Count})";
+        var root = new FolderNode();
+        foreach (var file in files)
+        {
+            var node = root;
+            foreach (var part in file.Directory.Split('\\', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!node.Folders.TryGetValue(part, out var next))
+                    node.Folders.Add(part, next = new FolderNode());
+                node = next;
+            }
+            node.Files.Add(file);
+        }
+        var rows = new List<object>();
+        Write(root, 0, "");
+        return rows;
+
+        void Write(FolderNode node, int depth, string path)
+        {
+            foreach (var (name, child) in node.Folders)
+            {
+                // A directory that holds nothing but one directory shares a row with it: "Main\Aries".
+                var (label, folder) = (name, child);
+                while (folder.Files.Count == 0 && folder.Folders.Count == 1)
+                {
+                    var (inner, innerNode) = folder.Folders.First();
+                    (label, folder) = (label + "\\" + inner, innerNode);
+                }
+                var full = path.Length == 0 ? label : path + "\\" + label;
+                rows.Add(new GitFolder(label, depth, files[0].Section, full, group));
+                Write(folder, depth + 1, full);
+            }
+            foreach (var file in node.Files.OrderBy(file => file.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                file.Depth = depth;
+                file.Group = group;
+                rows.Add(file);
+            }
+        }
+    }
+
+    private void UpdateCommitButton()
+    {
+        var name = gitChanges is { Staged.Count: > 0 } ? "Commit Staged" : "Commit All";
+        CommitButton.Content = name;
+        CommitButton.IsEnabled = CommitMenuButton.IsEnabled = !gitBusy && gitChanges is { } changes &&
+            changes.Staged.Count + changes.Files.Count > 0 && !string.IsNullOrWhiteSpace(CommitMessage.Text);
+        foreach (var item in CommitMenu.Items.OfType<MenuItem>())
+            item.Header = (string)item.Tag == "" ? name : $"{name} and {item.Tag}";
+    }
+
+    private void ShowCommitMenu(object sender, RoutedEventArgs e)
+    {
+        CommitMenu.PlacementTarget = CommitButton;
+        CommitMenu.IsOpen = true;
+    }
+
+    private void CommitMessageChanged(object sender, TextChangedEventArgs e) => UpdateCommitButton();
+
+    private void RefreshGitChanges(object sender, RoutedEventArgs e) => RefreshGitStatus();
+
+    private void SwitchExplorerTab(object sender, RoutedEventArgs e)
+    {
+        // The first Checked event arrives while the XAML is still loading.
+        if (GitPane is null)
+            return;
+
+        var git = GitTab.IsChecked == true;
+        GitPane.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
+        SolutionPane.Visibility = git ? Visibility.Collapsed : Visibility.Visible;
+        ExplorerTitle.Text = git ? GitTitle : ExplorerName;
+        if (git)
+            RefreshGitStatus();
+    }
+
+    // Runs one git operation at a time and refreshes the badges and lists afterwards.
+    private async Task<(bool Succeeded, string Message)> RunGitAsync(string title, string progress,
+        Func<Task<(bool Succeeded, string Message)>> operation)
+    {
+        gitBusy = true;
+        UpdateCommitButton();
+        Status.Text = progress;
+        try
+        {
+            var result = await Task.Run(operation);
+            if (!closing && result.Succeeded)
+                Status.Text = $"{title} 완료";
+            else if (!closing)
+            {
+                Status.Text = $"{title} 실패";
+                MessageBox.Show(this, result.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            return result;
+        }
+        finally
+        {
+            gitBusy = false;
+            if (!closing)
+            {
+                UpdateCommitButton();
+                RefreshGitStatus();
+            }
+        }
+    }
+
+    // The button commits only; the menu items carry "Push" or "Sync" as the step to run afterwards.
+    private async void CommitChanges(object sender, RoutedEventArgs e)
+    {
+        if (gitBusy || gitChanges is not { } changes || string.IsNullOrWhiteSpace(CommitMessage.Text))
+            return;
+
+        var title = (string)CommitButton.Content;
+        var followUp = ((FrameworkElement)sender).Tag as string ?? "";
+        if (AllTabs().Any(tab => tab.Tag is EditorTab { Editor.IsModified: true }) &&
+            MessageBox.Show(this, "저장하지 않은 편집 내용은 커밋에 포함되지 않습니다. 계속하시겠습니까?",
+                title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        var message = CommitMessage.Text.Trim();
+        var stageAll = changes.Staged.Count == 0;
+        var token = CancellationToken.None;
+        var (succeeded, output) = await RunGitAsync(title, "커밋하는 중…",
+            () => GitStatus.CommitAsync(changes.Root, message, stageAll, token));
+        if (!succeeded || closing)
+            return;
+
+        CommitMessage.Clear();
+        RefreshDiffBases();
+        var committed = output.Split('\n')[0].Trim();
+        Status.Text = committed;
+        if (followUp == "")
+            return;
+
+        // A failure here leaves the commit in place; the dialog is titled Push or Sync to say which step failed.
+        var sync = followUp == "Sync";
+        (succeeded, _) = await RunGitAsync(followUp, sync ? "동기화하는 중…" : "푸시하는 중…",
+            () => GitStatus.PushAsync(changes.Root, sync, token));
+        if (!closing && sync)
+            RefreshDiffBases();
+        if (!closing)
+            Status.Text = $"{committed} · {followUp} {(succeeded ? "완료" : "실패")}";
+    }
+
+    private void ConfigureGitChangeMenu(object sender, ContextMenuEventArgs e)
+    {
+        var row = (FrameworkElement)sender;
+        if (row.DataContext is not GitChange change)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        foreach (var item in row.ContextMenu.Items.OfType<MenuItem>())
+        {
+            var action = (string)item.Tag;
+            item.Visibility = action is "Open" or "History" or "Compare" || change.Staged == (action == "Unstage")
+                ? Visibility.Visible : Visibility.Collapsed;
+            item.IsEnabled = action switch
+            {
+                "Open" => File.Exists(change.FullPath),
+                "History" => !change.Untracked,
+                "Compare" => CanCompare(change),
+                _ => !gitBusy
+            };
+        }
+    }
+
+    private void IgnoreGitFolder(object sender, RoutedEventArgs e)
+    {
+        if (((MenuItem)sender).DataContext is GitFolder folder && gitChanges is { } changes && !gitBusy)
+            AddToGitIgnore(changes.Root, folder.Path, isDirectory: true, tracked: false);
+    }
+
+    // tracked: git keeps following a file it already tracks, whatever .gitignore says.
+    private void AddToGitIgnore(string root, string relativePath, bool isDirectory, bool tracked)
+    {
+        try
+        {
+            var added = GitIgnore.AddEntry(root, relativePath, isDirectory);
+            Status.Text = !added ? $"{relativePath} · 이미 .gitignore에 있습니다."
+                : tracked ? $"{relativePath} · .gitignore에 추가했습니다. 이미 추적 중인 파일이라 변경 내용에는 계속 나옵니다."
+                : $"{relativePath} · .gitignore에 추가했습니다.";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, error.Message, "Add to .gitignore", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        RefreshGitStatus();
+    }
+
+    private async void RunGitChangeAction(object sender, RoutedEventArgs e)
+    {
+        var item = (MenuItem)sender;
+        if (item.DataContext is not GitChange change || gitChanges is not { } changes)
+            return;
+
+        var action = (string)item.Tag;
+        // With several files selected the menu of one of them is for all of them that the action
+        // fits: those in the same section, as the menu shows what fits the file it was opened on.
+        var selected = GitChangesList.SelectedItems.OfType<GitChange>().ToList();
+        var targets = selected.Count > 1 && selected.Contains(change)
+            ? selected.Where(other => other.Staged == change.Staged).ToList() : [change];
+        if (action == "Open")
+        {
+            foreach (var target in targets.Where(target => File.Exists(target.FullPath)))
+                await OpenGitChangeAsync(target);
+            return;
+        }
+        if (action == "History")
+        {
+            await ShowGitHistoryAsync(changes.Root, change);
+            return;
+        }
+        if (action == "Compare")
+        {
+            await ShowGitDiffAsync(changes.Root, change);
+            return;
+        }
+        if (gitBusy)
+            return;
+
+        if (action == "Ignore")
+        {
+            foreach (var target in targets)
+                AddToGitIgnore(changes.Root, target.RelativePath, isDirectory: false, tracked: !target.Untracked);
+            return;
+        }
+
+        var token = CancellationToken.None;
+        if (targets.Count > 1)
+        {
+            if (action == "Undo")
+            {
+                var deleted = targets.Count(target => target.Untracked);
+                var prompt = $"선택한 {targets.Count}개 파일의 변경 내용을 버립니다." +
+                    (deleted > 0 ? $" 그중 추적되지 않는 {deleted}개 파일은 삭제됩니다." : "") +
+                    " 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?";
+                if (MessageBox.Show(this, prompt, "Undo Changes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                        MessageBoxResult.No) != MessageBoxResult.Yes)
+                    return;
+                foreach (var target in targets)
+                {
+                    if (closing)
+                        return;
+                    await UndoGitChangeAsync(changes.Root, target, confirmed: true);
+                }
+                return;
+            }
+            // One after the other; the first that fails ends it and is what gets reported.
+            await RunGitAsync(action, action == "Stage" ? "스테이징하는 중…" : "스테이징 취소하는 중…", async () =>
+            {
+                foreach (var target in targets)
+                {
+                    var result = action == "Stage"
+                        ? await GitStatus.StageAsync(changes.Root, target, token)
+                        : await GitStatus.UnstageAsync(changes.Root, target, token);
+                    if (!result.Succeeded)
+                        return result;
+                }
+                return (true, "");
+            });
+            return;
+        }
+        if (action == "Stage")
+            await RunGitAsync("Stage", "스테이징하는 중…", () => GitStatus.StageAsync(changes.Root, change, token));
+        else if (action == "Unstage")
+            await RunGitAsync("Unstage", "스테이징 취소하는 중…", () => GitStatus.UnstageAsync(changes.Root, change, token));
+        else
+            await UndoGitChangeAsync(changes.Root, change);
+    }
+
+    private async void ShowAllCommits(object sender, RoutedEventArgs e)
+    {
+        if (gitChanges is not { } changes)
+        {
+            Status.Text = "Git 저장소가 아닙니다.";
+            return;
+        }
+        var root = changes.Root;
+        if (await ReadRepositoryCommitsAsync(root) is { Count: > 0 } commits)
+            ShowToolTab("Git Repository", root, new HistoryView(commits)
+            {
+                Reload = () => ReadRepositoryCommitsAsync(root),
+                Squash = selected => SquashCommitsAsync(root, selected),
+                Push = commit => PushCommitsAsync(root, commit)
+            });
+    }
+
+    // Shows the push window for the history up to the commit; true when it was pushed.
+    private async Task<bool> PushCommitsAsync(string root, GitCommit commit)
+    {
+        if (gitBusy)
+            return false;
+
+        var target = await Task.Run(() => GitStatus.ReadPushTargetAsync(root, CancellationToken.None));
+        if (closing)
+            return false;
+        if (target is null)
+        {
+            Status.Text = "푸시할 원격 저장소가 없습니다.";
+            return false;
+        }
+        if (new PushWindow(root, commit, target) { Owner = this }.ShowDialog() != true)
+            return false;
+
+        Status.Text = "Push 완료";
+        RefreshGitStatus();
+        return true;
+    }
+
+    // commits: newest first. True when the commits were made into one.
+    private async Task<bool> SquashCommitsAsync(string root, IReadOnlyList<GitCommit> commits)
+    {
+        if (gitBusy)
+            return false;
+
+        var ids = commits.Select(commit => commit.Id).ToArray();
+        var combined = await Task.Run(() => GitStatus.ReadMessagesAsync(root, ids, CancellationToken.None));
+        if (closing)
+            return false;
+        if (combined is null)
+        {
+            Status.Text = "선택한 커밋의 메시지를 읽을 수 없습니다.";
+            return false;
+        }
+        if (AskSquashMessage(commits, combined) is not { } message)
+            return false;
+
+        var (succeeded, _) = await RunGitAsync("Squash commits", "커밋을 합치는 중…",
+            () => GitStatus.SquashAsync(root, ids, message, CancellationToken.None));
+        return succeeded;
+    }
+
+    // Asks for the message of the commit that replaces the given ones; null when the user cancels.
+    private string? AskSquashMessage(IReadOnlyList<GitCommit> commits, string combined)
+    {
+        var box = new TextBox
+        {
+            Text = combined, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 180, Padding = new Thickness(4),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = new System.Windows.Media.FontFamily("Consolas")
+        };
+        System.Windows.Automation.AutomationProperties.SetName(box, "합친 커밋의 메시지");
+        var note = new TextBlock
+        {
+            Text = $"커밋 {commits.Count}개({commits[^1].Id} … {commits[0].Id})를 하나로 합칩니다. " +
+                   "이 커밋들과 그 뒤의 커밋이 새로 만들어지므로, 이미 푸시한 커밋이면 원격과 이력이 달라져 강제 푸시가 필요합니다.",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10)
+        };
+        var accept = new Button { Content = "Squash", IsDefault = false, MinWidth = 72, Padding = new Thickness(8, 4, 8, 4) };
+        var cancel = new Button
+        {
+            Content = "취소", IsCancel = true, MinWidth = 72, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(8, 0, 0, 0)
+        };
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 14, 0, 0), Children = { accept, cancel }
+        };
+        var dialog = new Window
+        {
+            Owner = this, Title = "Squash commits", Width = 560, SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false, UseLayoutRounding = true, FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 13,
+            Content = new StackPanel { Margin = new Thickness(20), Children = { note, box, buttons } }
+        };
+        dialog.SetResourceReference(BackgroundProperty, "Brush202633");
+        dialog.SetResourceReference(ForegroundProperty, "BrushEDF0F6");
+        dialog.DpiChanged += (_, _) => dialog.InvalidateMeasure();
+        dialog.Loaded += (_, _) => box.Focus();
+        box.TextChanged += (_, _) => accept.IsEnabled = box.Text.Trim().Length > 0;
+        accept.Click += (_, _) => dialog.DialogResult = true;
+        return dialog.ShowDialog() == true ? box.Text.Trim() : null;
+    }
+
+    // The commits of the repository, with the outcome in the status bar; null when there is nothing to show.
+    private async Task<IReadOnlyList<GitCommit>?> ReadRepositoryCommitsAsync(string root)
+    {
+        Status.Text = "커밋 이력 조회 중…";
+        var commits = await Task.Run(() => GitStatus.ReadRepositoryHistoryAsync(root, CancellationToken.None));
+        if (closing)
+            return null;
+
+        if (commits is not { Count: > 0 })
+        {
+            Status.Text = commits is null ? "커밋 이력을 조회할 수 없습니다." : "커밋 이력이 없습니다.";
+            return null;
+        }
+        var name = Path.GetFileName(root);
+        Status.Text = commits.Count < GitStatus.RepositoryHistoryLimit
+            ? $"{name} · 커밋 {commits.Count}개"
+            : $"{name} · 최근 커밋 {commits.Count}개만 표시";
+        return commits;
+    }
+
+    private async Task ShowGitHistoryAsync(string root, GitChange change)
+    {
+        Status.Text = $"{change.Name} 이력 조회 중…";
+        var commits = await Task.Run(() => GitStatus.ReadHistoryAsync(root, change, CancellationToken.None));
+        if (closing)
+            return;
+
+        if (commits is not { Count: > 0 })
+        {
+            Status.Text = commits is null
+                ? $"{change.Name}의 이력을 조회할 수 없습니다." : $"{change.Name}의 커밋 이력이 없습니다.";
+            return;
+        }
+        Status.Text = $"{change.Name} · 커밋 {commits.Count}개";
+        ShowToolTab("History", change.FullPath, new HistoryView(commits));
+    }
+
+    // An untracked file has nothing to compare with, and a conflict is not a two-way diff.
+    private static bool CanCompare(GitChange change) => !change.Untracked && change.Code != "U";
+
+    // Enter on a change runs Compare with Unmodified.
+    private async void HandleGitChangeKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None ||
+            GitChangesList.SelectedItem is not GitChange change || gitChanges is not { } changes)
+            return;
+
+        e.Handled = true;
+        if (CanCompare(change))
+            await ShowGitDiffAsync(changes.Root, change);
+        else
+            Status.Text = $"{change.Name} · 비교할 이전 버전이 없습니다.";
+    }
+
+    private async Task ShowGitDiffAsync(string root, GitChange change)
+    {
+        Status.Text = $"{change.Name} 비교 중…";
+        var path = change.FullPath;
+        var basePath = change.OriginalPath ?? change.RelativePath;
+        var unmodified = await ReadBaseAsync();
+        if (closing)
+            return;
+
+        var leftLabel = $"{Path.GetFileName(basePath)} (HEAD)";
+        // A staged change whose file has not changed since shows the file itself, which can be edited.
+        if (!File.Exists(path) || change.Staged && !await IndexIsFileAsync())
+        {
+            // Neither the index nor a deleted file can be edited here, so both panes are read-only.
+            var other = change.Staged
+                ? await Task.Run(() => GitStatus.ReadTextAsync(root, "", change.RelativePath, CancellationToken.None))
+                : "";
+            if (closing || !IsText(unmodified) || !IsText(other))
+                return;
+
+            var rightLabel = $"{change.Name} ({(change.Staged ? "Index" : "Working tree")})";
+            Status.Text = $"{change.Name} · {leftLabel} ↔ {rightLabel}";
+            // Staged and unstaged changes of one file are different comparisons, so they get separate tabs.
+            ShowToolTab(change.Staged ? "Diff (Staged)" : "Diff", path,
+                new DiffView(leftLabel, rightLabel, CreateReadOnlyPane(unmodified!, path), CreateReadOnlyPane(other!, path)));
+            return;
+        }
+        if (!IsText(unmodified))
+            return;
+
+        var tab = AllTabs().FirstOrDefault(item => item.Content is DiffView &&
+            item.Tag is EditorTab open && StringComparer.OrdinalIgnoreCase.Equals(open.Path, path));
+        if (tab is { Content: DiffView current })
+            current.SetBase(unmodified!);
+        else
+        {
+            EditorFile? file;
+            try
+            {
+                file = await EditorFile.ReadAsync(path);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Status.Text = $"{change.Name} · {error.Message}";
+                return;
+            }
+            if (closing || !IsText(file?.Text))
+                return;
+
+            // The right pane is a real editor of the working file. When the file is already open,
+            // both tabs edit one document, so they cannot drift apart.
+            var shared = FindEditor(path)?.Tag as EditorTab;
+            var editor = CreateTextEditor(file!.Text);
+            if (shared is not null)
+                editor.Document = shared.Editor.Document;
+            if (PythonEditorSupport.Handles(path))
+                _ = new PythonEditorSupport(editor, path);
+            else if (GoEditorSupport.Handles(path))
+                _ = new GoEditorSupport(editor, path);
+            var caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+            var (pickerBar, picker) = CreateProjectPicker();
+            var document = new EditorTab(path, editor, shared?.Encoding ?? file.Encoding, caption,
+                IsCSharp(path) ? new CSharpEditorSupport(editor, path) : null)
+            {
+                ProjectPicker = picker,
+                Title = $"Diff - {change.Name}",
+                Project = FindProjectOf(path),
+                SolutionPath = activeSolution?.Root.PathHint
+            };
+            var view = new DiffView(leftLabel, $"{change.Name} (Working tree)", CreateReadOnlyPane(unmodified!, path), editor, pickerBar)
+            {
+                ReloadBase = ReadBaseAsync,
+                EditRight = EditAt(path)
+            };
+            picker.SelectionChanged += (_, _) => ChooseProject(document);
+            RefreshProjectPicker(document);
+            tab = new TabItem { Content = view, ToolTip = path, Tag = document };
+            tab.Header = CreateTabHeader(tab, caption);
+            TrackModified(document);
+            AttachEditorKeys(editor, path);
+            UpdateEditorCaption(document);
+            EditorTabs.Items.Add(tab);
+            ApplyEditorSymbols(document);
+        }
+
+        Status.Text = $"{change.Name} · {leftLabel} ↔ {change.Name} (Working tree)";
+        UpdateEditorVisibility();
+        ActivateTab(tab);
+        ((DiffView)tab.Content).FocusView();
+
+        Task<string?> ReadBaseAsync() =>
+            Task.Run(() => GitStatus.ReadTextAsync(root, "HEAD", basePath, CancellationToken.None));
+
+        async Task<bool> IndexIsFileAsync()
+        {
+            try
+            {
+                var staged = await Task.Run(() => GitStatus.ReadTextAsync(root, "", change.RelativePath, CancellationToken.None));
+                var current = (await EditorFile.ReadAsync(path))?.Text;
+                // Line endings may differ between the two without the content having changed.
+                return staged is not null && current is not null &&
+                    staged.Replace("\r\n", "\n") == current.Replace("\r\n", "\n");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        bool IsText(string? text)
+        {
+            if (text is null)
+                Status.Text = $"{change.Name} · 텍스트로 비교할 수 없는 파일입니다.";
+            return text is not null;
+        }
+    }
+
+    private static bool IsCSharp(string path) =>
+        Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase);
+
+    private TextEditor CreateReadOnlyPane(string text, string path)
+    {
+        var editor = CreateTextEditor(text);
+        editor.IsReadOnly = true;
+        AttachEditorKeys(editor, path);
+        if (IsCSharp(path))
+            _ = new CSharpEditorSupport(editor, path, completion: false);
+        else if (PythonEditorSupport.Handles(path))
+            _ = new PythonEditorSupport(editor, path, completion: false);
+        else if (GoEditorSupport.Handles(path))
+            _ = new GoEditorSupport(editor, path, completion: false);
+        return editor;
+    }
+
+    // A commit or pull moves HEAD, which is what open diffs compare against.
+    private async void RefreshDiffBases()
+    {
+        foreach (var view in AllTabs().Select(tab => tab.Content).OfType<DiffView>().ToArray())
+        {
+            if (view.ReloadBase is { } reload && await reload() is { } text && !closing)
+                view.SetBase(text);
+        }
+    }
+
+    private ProjectSource? FindProjectOf(string path)
+    {
+        return workspaceRoot is { } root ? Find(root) : null;
+
+        ProjectSource? Find(ExplorerNode node) =>
+            StringComparer.OrdinalIgnoreCase.Equals(node.PathHint, path) && node.SourceProject is { } project
+                ? project
+                : node.Children.Select(Find).FirstOrDefault(found => found is not null);
+    }
+
+    private async Task UndoGitChangeAsync(string root, GitChange change, bool confirmed = false)
+    {
+        var prompt = change.Untracked
+            ? $"{change.Name} 파일을 삭제합니다. 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?"
+            : $"{change.Name}의 변경 내용을 버립니다. 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?";
+        if (!confirmed && MessageBox.Show(this, prompt, "Undo Changes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        var (succeeded, _) = await RunGitAsync("Undo Changes", "변경 내용을 되돌리는 중…",
+            () => GitStatus.UndoAsync(root, change, CancellationToken.None));
+        if (!succeeded || closing || FindEditor(change.FullPath) is not { Tag: EditorTab tab } editor)
+            return;
+
+        // An open tab still shows the discarded text.
+        try
+        {
+            if (File.Exists(change.FullPath) && await EditorFile.ReadAsync(change.FullPath) is { } file)
+            {
+                tab.Editor.Document.Text = file.Text;
+                tab.Editor.IsModified = false;
+                UpdateEditorCaption(tab);
+            }
+            else
+            {
+                tab.Editor.IsModified = false;
+                CloseEditor(editor);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Status.Text = $"편집기를 새로 고칠 수 없습니다. · {error.Message}";
+        }
+    }
+
+    private async void OpenGitChange(object sender, MouseButtonEventArgs e)
+    {
+        if (GitChangesList.SelectedItem is not GitChange change)
+            return;
+
+        e.Handled = true;
+        // A double click compares, like Enter. A file with nothing to compare against is opened instead.
+        if (gitChanges is { } changes && CanCompare(change))
+            await ShowGitDiffAsync(changes.Root, change);
+        else
+            await OpenGitChangeAsync(change);
+    }
+
+    private async Task OpenGitChangeAsync(GitChange change)
+    {
+        if (!File.Exists(change.FullPath))
+            return;
+
+        await OpenEditorAsync(change.FullPath, FindProjectOf(change.FullPath));
+    }
+}

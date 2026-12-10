@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+.myide/
+*.user
+requirements.txt
+.claude/
+.claude.conv.*

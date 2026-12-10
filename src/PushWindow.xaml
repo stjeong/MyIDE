@@ -1,0 +1,80 @@
+<Window x:Class="MyIDE.PushWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Push Commits" Width="820" Height="380" MinWidth="560" MinHeight="260"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        Background="{DynamicResource Brush202633}" Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Segoe UI" FontSize="13">
+    <DockPanel Margin="12">
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="PushButton" Content="Push" IsDefault="True" Click="Push" IsEnabled="False"
+                        MinWidth="80" Padding="8,4"/>
+                <Button Content="Cancel" IsCancel="True" MinWidth="80" Padding="8,4" Margin="8,0,0,0"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+                <CheckBox x:Name="PushTags" Content="Push tags:" VerticalAlignment="Center"
+                          Foreground="{DynamicResource BrushEDF0F6}"/>
+                <ComboBox x:Name="TagMode" Width="140" Margin="8,0,0,0" SelectedIndex="0"
+                          IsEnabled="{Binding IsChecked, ElementName=PushTags}"
+                          AutomationProperties.Name="푸시할 태그">
+                    <ComboBoxItem Content="All" Tag="--tags"/>
+                    <ComboBoxItem Content="Current Branch" Tag="--follow-tags"/>
+                </ComboBox>
+                <CheckBox x:Name="Force" Content="Force push" VerticalAlignment="Center" Margin="18,0,0,0"
+                          Foreground="{DynamicResource BrushEDF0F6}"
+                          ToolTip="원격 브랜치를 덮어씁니다 (--force-with-lease). 커밋을 합치거나 고친 뒤에 필요합니다."/>
+            </StackPanel>
+        </DockPanel>
+        <TextBlock x:Name="Note" DockPanel.Dock="Bottom" Margin="0,8,0,0" TextWrapping="Wrap"
+                   Foreground="{DynamicResource BrushB8C0CF}"/>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="5"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <TextBlock x:Name="Source" DockPanel.Dock="Left" VerticalAlignment="Center" FontFamily="Consolas"/>
+                    <TextBlock DockPanel.Dock="Left" Text=" → " VerticalAlignment="Center"/>
+                    <ComboBox x:Name="Remote" DockPanel.Dock="Left" MinWidth="90" SelectionChanged="TargetChanged"
+                              AutomationProperties.Name="원격 저장소"/>
+                    <TextBlock DockPanel.Dock="Left" Text=" : " VerticalAlignment="Center"/>
+                    <TextBox x:Name="Branch" Padding="3,2" LostFocus="TargetChanged" KeyDown="BranchKeyDown"
+                             AutomationProperties.Name="원격 브랜치"/>
+                </DockPanel>
+                <ListBox x:Name="Outgoing" Background="{DynamicResource Brush151922}" BorderThickness="0"
+                         Foreground="{DynamicResource BrushEDF0F6}" SelectionChanged="CommitSelected"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="푸시할 커밋">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel ToolTip="{Binding Message}">
+                                <TextBlock DockPanel.Dock="Left" Text="{Binding Id}" FontFamily="Consolas"
+                                           Foreground="{DynamicResource Brush9EAEC2}" Margin="0,0,10,0"/>
+                                <TextBlock Text="{Binding Message}" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{DynamicResource Brush373F50}"/>
+            <DockPanel Grid.Column="2" Margin="6,0,0,0">
+                <TextBlock x:Name="FileCount" DockPanel.Dock="Top" Margin="0,3,0,9"
+                           Foreground="{DynamicResource BrushB8C0CF}"/>
+                <ListBox x:Name="Files" Background="{DynamicResource Brush151922}" BorderThickness="0"
+                         Foreground="{DynamicResource BrushEDF0F6}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="커밋의 파일">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel ToolTip="{Binding Path}">
+                                <TextBlock DockPanel.Dock="Left" Text="{Binding Code}" Width="18"
+                                           Foreground="{DynamicResource BrushF5CF80}"/>
+                                <TextBlock Text="{Binding Path}" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</Window>

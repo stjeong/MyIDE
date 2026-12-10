@@ -1,0 +1,40 @@
+<UserControl x:Class="MyIDE.FindPanel" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Segoe UI" FontSize="13" Cursor="Arrow"
+             PreviewKeyDown="HandleKey">
+    <Border Background="{DynamicResource BrushPopup}" BorderBrush="{DynamicResource BrushControlBorder}"
+            BorderThickness="1,0,1,1" CornerRadius="0,0,3,3" Padding="6" Margin="0,0,8,0">
+        <StackPanel>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="×" ToolTip="닫기 (Esc)" Click="Close" Padding="7,1"
+                        Margin="2,0,0,0" BorderThickness="0" Background="Transparent" Focusable="False"/>
+                <Button DockPanel.Dock="Right" Content="↓" ToolTip="다음 찾기 (Enter, F3)" Tag="Next" Click="Find"
+                        Padding="7,1" Margin="2,0,0,0" BorderThickness="0" Background="Transparent" Focusable="False"/>
+                <Button DockPanel.Dock="Right" Content="↑" ToolTip="이전 찾기 (Shift+Enter, Shift+F3)" Click="Find"
+                        Padding="7,1" Margin="4,0,0,0" BorderThickness="0" Background="Transparent" Focusable="False"/>
+                <TextBox x:Name="Term" Width="220" Padding="3,2" TextChanged="ChangeTerm"
+                         AutomationProperties.Name="찾을 내용"/>
+            </DockPanel>
+            <DockPanel Margin="0,6,0,0">
+                <ToggleButton x:Name="MatchCase" Content="Aa" ToolTip="대/소문자 구분" Click="ChangeOption"
+                              Padding="5,1" Focusable="False"/>
+                <ToggleButton x:Name="WholeWord" ToolTip="단어 단위로" Click="ChangeOption" Padding="5,1"
+                              Margin="2,0,0,0" Focusable="False">
+                    <TextBlock Text="ab" TextDecorations="Underline"/>
+                </ToggleButton>
+                <ToggleButton x:Name="UseRegex" Content=".*" ToolTip="정규식 사용" Click="ChangeOption"
+                              Padding="6,1" Margin="2,0,0,0" Focusable="False"/>
+                <TextBlock x:Name="Count" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,2,0"
+                           Foreground="{DynamicResource BrushB8C0CF}"/>
+                <ComboBox x:Name="Scope" Margin="8,0,0,0" SelectionChanged="ChangeScope"
+                          AutomationProperties.Name="찾는 범위">
+                    <ComboBoxItem Content="Selection"/>
+                    <ComboBoxItem Content="Current Document"/>
+                    <ComboBoxItem Content="Current Project"/>
+                    <ComboBoxItem Content="Entire Solution"/>
+                </ComboBox>
+            </DockPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -1,0 +1,75 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+
+namespace MyIDE;
+
+// How to run one script of a folder project. Edited in place by the configurations window.
+internal sealed class RunConfiguration : INotifyPropertyChanged
+{
+    private string name = "", script = "", parameters = "", workingDirectory = "", interpreter = "", environment = "", toolArguments = "";
+
+    public string Name { get => name; set => Set(ref name, value); }
+    public string Script { get => script; set => Set(ref script, value); }
+    public string Parameters { get => parameters; set => Set(ref parameters, value); }
+    public string WorkingDirectory { get => workingDirectory; set => Set(ref workingDirectory, value); }
+    // Empty: whichever python is found first on the PATH.
+    public string Interpreter { get => interpreter; set => Set(ref interpreter, value); }
+    // NAME=value pairs separated by semicolons.
+    public string Environment { get => environment; set => Set(ref environment, value); }
+
+    // Of a Go configuration: what "go build" is given besides the program, such as -tags or -race.
+    public string ToolArguments { get => toolArguments; set => Set(ref toolArguments, value); }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public RunConfiguration Copy(string newName) => new()
+    {
+        Name = newName, Script = Script, Parameters = Parameters, WorkingDirectory = WorkingDirectory,
+        Interpreter = Interpreter, Environment = Environment, ToolArguments = ToolArguments
+    };
+
+    private void Set(ref string field, string? value, [CallerMemberName] string? property = null)
+    {
+        value ??= "";
+        if (field == value)
+            return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
+    }
+}
+
+// The run configurations of a folder project, kept beside its definition in the .myide directory.
+internal sealed record RunConfigurations(List<RunConfiguration> Items, string? Selected)
+{
+    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+    private static string FileOf(string directory) => Path.Combine(directory, ".myide", "run.json");
+
+    public string Serialize() => JsonSerializer.Serialize(this, Options);
+
+    // Nothing saved yet, or a file that cannot be used, gives an empty list.
+    public static RunConfigurations Read(string directory)
+    {
+        try
+        {
+            var file = FileOf(directory);
+            if (File.Exists(file) && JsonSerializer.Deserialize<RunConfigurations>(File.ReadAllText(file)) is { Items: not null } saved)
+                return saved;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Trace.TraceWarning("Could not read the run configurations: {0}", error.Message);
+        }
+        return new RunConfigurations([], null);
+    }
+
+    public void Save(string directory)
+    {
+        var file = FileOf(directory);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, Serialize());
+    }
+}

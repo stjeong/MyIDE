@@ -1,0 +1,688 @@
+using Microsoft.Win32;
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+
+namespace MyIDE;
+
+public partial class MainWindow : Window
+{
+    private enum DockPosition { Left, Right, Floating }
+
+    private DockPosition dockPosition = DockPosition.Right;
+    private DockPosition lastDock = DockPosition.Right;
+    private Window? floatingWindow;
+    private double dockWidth = 340;
+    private bool closing;
+    private CancellationTokenSource? solutionLoad;
+    private readonly RecentSolutions recentSolutions;
+    private readonly string settingsPath;
+    private AppSettings settings;
+
+    public MainWindow() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIDE"))
+    {
+    }
+
+    internal MainWindow(string settingsDirectory)
+    {
+        recentSolutions = new RecentSolutions(Path.Combine(settingsDirectory, "recent-solutions.json"));
+        settingsPath = Path.Combine(settingsDirectory, "settings.json");
+        settings = AppSettings.Load(settingsPath);
+        ApplyTabSettings();
+        // The XAML looks its colors up by name, so they have to exist before it loads.
+        Theme.Apply(settings.DarkTheme, SyntaxColors());
+        InitializeComponent();
+        Title = AppTitle;
+        SourceInitialized += (_, _) => Theme.ApplyTitleBar(this);
+        PreviewKeyDown += DebugKeyDown;
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.F && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+            {
+                e.Handled = true;
+                ShowFindInFiles();
+            }
+        };
+        DarkThemeMenu.IsChecked = settings.DarkTheme;
+        EditorTabs.SelectionChanged += (_, e) =>
+        {
+            // Not what a list inside a tab selects; and once the tab has its file and project.
+            if (e.OriginalSource == EditorTabs)
+            {
+                Dispatcher.BeginInvoke(TrackActiveItem, DispatcherPriority.Background);
+                ScheduleReferenceLenses();
+            }
+        };
+        ShowProjectProblems.IsChecked = settings.ShowProjectProblems;
+        ShowErrorProblems.IsChecked = settings.ShowErrorProblems;
+        ShowWarningProblems.IsChecked = settings.ShowWarningProblems;
+        FilterProblems(ErrorList, new RoutedEventArgs());
+        RefreshRecentSolutionsMenu();
+        DpiChanged += (_, _) => InvalidateDpiLayout();
+        Loaded += OpenStartupSolution;
+        ListenForExitAll();
+        // Commits, checkouts and external edits happen while another window is active.
+        Activated += (_, _) => RefreshGitStatus();
+        Closing += (_, args) =>
+        {
+            if (!CanCloseEditors())
+            {
+                args.Cancel = true;
+                return;
+            }
+            SaveWorkspaceTree();
+            closing = true;
+            debugger?.Stop();
+            CloseFloatingTabs();
+            CloseFindWindow();
+            projectOperation?.Cancel();
+            CancelEditorSymbolEvaluation();
+            DisposeEditors();
+            solutionLoad?.Cancel();
+        };
+    }
+
+    private async void OpenStartupSolution(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OpenStartupSolution;
+        await LoadStartupSolutionAsync(Environment.GetCommandLineArgs());
+    }
+
+    private async Task LoadStartupSolutionAsync(string[] args)
+    {
+        // The path of a solution or folder, and for a folder what kind of project it is to be.
+        if (args.Length is 2 or 3)
+        {
+            if (args.Length == 3 && Enum.TryParse<FolderProjectType>(args[2], out var type) && Directory.Exists(args[1]))
+                await LoadFolderAsync(args[1], type);
+            else
+                await OpenProjectAsync(args[1]);
+            return;
+        }
+
+        if (TakeSession() is { } restored)
+        {
+            await OpenProjectAsync(restored);
+            return;
+        }
+
+        if (settings.OpenLastSolutionOnStartup && recentSolutions.Paths.FirstOrDefault() is { } path &&
+            (File.Exists(path) || Directory.Exists(path)))
+            await OpenProjectAsync(path);
+    }
+
+    private Dictionary<string, string>? SyntaxColors() => settings.DarkTheme ? settings.DarkColors : settings.LightColors;
+
+    private void ShowSettings(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SettingsWindow(settings.OpenLastSolutionOnStartup, settings.DarkTheme, SyntaxColors(),
+            settings.TabSize, settings.InsertSpaces) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        var colors = dialog.Colors;
+        var updated = settings with
+        {
+            OpenLastSolutionOnStartup = dialog.OpenLastSolution, TabSize = dialog.TabSize, InsertSpaces = dialog.InsertSpaces,
+            UseMsBuildServer = dialog.UseMsBuildServer, TrackActiveItem = dialog.TrackActiveItem
+        };
+        updated = settings.DarkTheme ? updated with { DarkColors = colors } : updated with { LightColors = colors };
+        try
+        {
+            updated.Save(settingsPath);
+            settings = updated;
+            ApplyTabSettings();
+            TrackActiveItem();
+            ApplyTheme();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, error.Message, "설정 저장", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    // Every editor shares one set of options, so a change here reaches the editors that are open too.
+    private void ApplyTabSettings()
+    {
+        EditorOptions.IndentationSize = Math.Clamp(settings.TabSize, 1, SettingsWindow.MaxTabSize);
+        EditorOptions.ConvertTabsToSpaces = settings.InsertSpaces;
+        ProjectBuild.UseMsBuildServer = settings.UseMsBuildServer;
+    }
+
+    private void ApplyTheme()
+    {
+        Theme.Apply(settings.DarkTheme, SyntaxColors());
+        // Syntax and diff colors are drawn by the editors themselves rather than taken from resources.
+        foreach (var tab in AllTabs())
+        {
+            (tab.Tag as EditorTab)?.Editor.TextArea.TextView.Redraw();
+            (tab.Content as DiffView ?? (tab.Content as FileDiffView)?.Diff)?.Redraw();
+        }
+    }
+
+    private void ToggleDarkTheme(object sender, RoutedEventArgs e)
+    {
+        settings = settings with { DarkTheme = DarkThemeMenu.IsChecked };
+        ApplyTheme();
+        try
+        {
+            settings.Save(settingsPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Status.Text = $"테마 설정을 저장할 수 없습니다. · {error.Message}";
+        }
+    }
+
+    private void InvalidateDpiLayout()
+    {
+        Workspace.InvalidateMeasure();
+        Explorer.InvalidateMeasure();
+        SolutionTree.InvalidateMeasure();
+    }
+
+    private void CanOpen(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = solutionLoad is null && !renaming;
+
+    private async void CreateProject(object sender, ExecutedRoutedEventArgs e)
+    {
+        var dialog = new NewProjectWindow { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.SolutionPath is { } path)
+            await OpenRequestedAsync(path);
+    }
+
+    private void CanCloseSolution(object sender, CanExecuteRoutedEventArgs e) =>
+        e.CanExecute = !renaming && (solutionLoad is not null || SolutionTree.ItemsSource is not null);
+
+    private void CloseSolution(object sender, ExecutedRoutedEventArgs e)
+    {
+        var stateSaved = SaveWorkspaceTree();
+        var load = solutionLoad;
+        solutionLoad = null;
+        load?.Cancel();
+        debugger?.Stop();
+        workspaceRoot = null;
+        activeSolution = null;
+        folderProject = null;
+        Breakpoints.Open(null);
+        pendingSelection = null;
+        SolutionTree.ItemsSource = null;
+        ExplorerSearch.Clear();
+        UpdateExplorerName();
+        RefreshGitStatus();
+        SetSolutionConfigurations([], null);
+        UpdateEditorVisibility();
+        Title = AppTitle;
+        Status.Text = stateSaved ? "준비" : "솔루션 탐색기 상태를 저장할 수 없습니다.";
+        RefreshRecentSolutionsMenu();
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void RefreshRecentSolutionsMenu()
+    {
+        RecentSolutionsMenu.Items.Clear();
+        foreach (var path in recentSolutions.Paths)
+        {
+            var item = new MenuItem
+            {
+                Header = new TextBlock { Text = path }
+            };
+            item.Click += async (_, _) =>
+            {
+                if (!renaming)
+                    await OpenRequestedAsync(path);
+            };
+            RecentSolutionsMenu.Items.Add(item);
+        }
+        RecentSolutionsMenu.IsEnabled = solutionLoad is null && recentSolutions.Paths.Count > 0;
+    }
+
+    private async void OpenSolution(object sender, ExecutedRoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "솔루션 열기",
+            Filter = "Visual Studio 솔루션 (*.sln)|*.sln",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) == true)
+            await OpenRequestedAsync(dialog.FileName);
+    }
+
+    private async Task LoadSolutionAsync(string path)
+    {
+        if (solutionLoad is not null || closing)
+            return;
+
+        using var load = new CancellationTokenSource();
+        solutionLoad = load;
+        var token = load.Token;
+        RecentSolutionsMenu.IsEnabled = false;
+        CommandManager.InvalidateRequerySuggested();
+        Status.Text = $"{Path.GetFileName(path)} 읽는 중…";
+        ExplorerNode? loadingRoot = null;
+        try
+        {
+            // What the .gitignore files leave out is not shown in the tree either.
+            var ignore = new GitIgnore(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            var solution = await Task.Run(async () =>
+            {
+                var read = await SolutionLoader.ReadSolutionAsync(path, token);
+                ignore.Filter(read.Root.Children);
+                // The first time, the projects Visual Studio has unloaded are taken over and saved, be
+                // they none, so that its settings are not read again.
+                var solutionFile = read.Root.PathHint!;
+                if (UnloadedProjects.Read(solutionFile) is not { } unloaded)
+                {
+                    unloaded = UnloadedProjects.ReadVisualStudio(solutionFile) is { } known
+                        ? known.Intersect(read.Projects.Select(project => project.SolutionEntryId).OfType<Guid>()).ToHashSet()
+                        : null;
+                    if (unloaded is not null)
+                        UnloadedProjects.Save(solutionFile, unloaded);
+                }
+                foreach (var project in read.Projects.Where(project =>
+                             project.SolutionEntryId is { } id && unloaded?.Contains(id) == true))
+                    project.SetUnloaded(true);
+                return read;
+            }, token);
+            token.ThrowIfCancellationRequested();
+            var stateSaved = SaveWorkspaceTree();
+            var savedState = WorkspaceState.Read(solution.Root.PathHint!);
+            folderProject = null;
+            Breakpoints.Open(null);
+            InitializeWorkspaceTree(solution.Root, savedState);
+            WindowPlacement.Restore(solution.Root.PathHint!, this);
+            activeSolution = solution;
+            LoadStartupProject();
+            UpdateExplorerName();
+            SetSolutionConfigurations(solution.Configurations, savedState);
+            ExplorerSearch.Clear();
+            SolutionTree.ItemsSource = new[] { solution.Root };
+            // The solution node shows the hourglass until every project below it has been analyzed.
+            loadingRoot = solution.Root;
+            loadingRoot.SetLoading(true);
+            RefreshGitStatus();
+            Title = $"{AppTitle} · {solution.Root.Name}";
+            WorkArea.Visibility = Visibility.Collapsed;
+            Status.Text = $"{solution.Projects.Count}개 C# 프로젝트 · 파일 분석 중…";
+            var historySaved = recentSolutions.Record(solution.Root.PathHint!);
+
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            token.ThrowIfCancellationRequested();
+            if (floatingWindow is not null && IsActive)
+                floatingWindow.Activate();
+            if (!RestoreExplorerSelection(focus: true))
+                FocusSolutionTree(solution.Root);
+            var failures = await Task.Run(() => SolutionLoader.LoadProjectsAsync(solution,
+                project => Dispatcher.InvokeAsync(() => project.SetLoading(true),
+                    DispatcherPriority.Background, token).Task,
+                (project, loaded) =>
+                {
+                    var children = ignore.Filter(loaded);
+                    return Dispatcher.InvokeAsync(() =>
+                {
+                    RestoreTreeChildren(project, children);
+                    project.SetChildren(children);
+                    project.SetLoading(false);
+                    if (ExplorerFiltered)
+                        ApplyExplorerSearch();
+                    RefreshGitStatus();
+                    if (pendingSelection?.StartsWith(project.WorkspaceKey + "/", StringComparison.Ordinal) == true)
+                        RestoreExplorerSelection(SolutionTree.IsKeyboardFocusWithin);
+                }, DispatcherPriority.Background, token).Task;
+                },
+                token), token);
+            token.ThrowIfCancellationRequested();
+            RestoreExplorerSelection(SolutionTree.IsKeyboardFocusWithin);
+            pendingSelection = null;
+            Status.Text = $"{solution.Projects.Count}개 C# 프로젝트 · 읽기 실패 {failures}개";
+            if (!historySaved)
+                Status.Text += " · 최근 솔루션 저장 실패";
+            if (!stateSaved)
+                Status.Text += " · 이전 솔루션 탐색기 상태 저장 실패";
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Status.Text = "솔루션을 열 수 없습니다.";
+            MessageBox.Show(this, error.Message, "솔루션 열기", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            loadingRoot?.SetLoading(false);
+            if (solutionLoad == load)
+            {
+                solutionLoad = null;
+                if (!closing)
+                {
+                    RefreshRecentSolutionsMenu();
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+    }
+
+    // The project that is open when it is a folder rather than a solution.
+    private FolderProject? folderProject;
+
+    // A path in the directory of what is open: the solution file, or a name that stands for the folder.
+    private string? WorkspacePath => folderProject?.StatePath ?? workspaceRoot?.PathHint;
+
+    private string ExplorerName => folderProject is null ? "솔루션 탐색기" : "프로젝트";
+
+    private void UpdateExplorerName()
+    {
+        ExplorerTab.Content = ExplorerName;
+        if (GitTab.IsChecked != true)
+            ExplorerTitle.Text = ExplorerName;
+        if (floatingWindow is { } window)
+            window.Title = ExplorerName;
+    }
+
+    private async void OpenFolderProject(object sender, RoutedEventArgs e)
+    {
+        if (solutionLoad is not null || renaming)
+            return;
+
+        var dialog = new OpenFolderWindow { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Directory is { } directory)
+            await OpenRequestedAsync(directory, dialog.ProjectType);
+    }
+
+    // Opens what the user asked for. With a solution or folder open already, in another window of
+    // MyIDE if the user says so; otherwise what is open is closed first.
+    private async Task OpenRequestedAsync(string path, FolderProjectType? type = null)
+    {
+        if (workspaceRoot is not null || solutionLoad is not null)
+        {
+            var answer = ThemedQuestion.Ask(this, "MyIDE", "새로운 MyIDE 창을 띄워 여시겠습니까?", path);
+            if (answer == true)
+            {
+                try
+                {
+                    var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+                    start.ArgumentList.Add(path);
+                    if (type is { } kind && Directory.Exists(path))
+                        start.ArgumentList.Add(kind.ToString());
+                    Process.Start(start)?.Dispose();
+                }
+                catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    MessageBox.Show(this, error.Message, "MyIDE", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                return;
+            }
+            if (answer is null)
+                return;
+            CloseSolution(this, null!);
+        }
+
+        if (type is not null && Directory.Exists(path))
+            await LoadFolderAsync(path, type);
+        else
+            await OpenProjectAsync(path);
+    }
+
+    // A directory opens as a folder project, anything else as a solution file.
+    private Task OpenProjectAsync(string path) =>
+        Directory.Exists(path) ? LoadFolderAsync(path, null) : LoadSolutionAsync(path);
+
+    // type: null keeps the type the folder was opened with before.
+    private async Task LoadFolderAsync(string directory, FolderProjectType? type)
+    {
+        if (solutionLoad is not null || closing)
+            return;
+
+        using var load = new CancellationTokenSource();
+        solutionLoad = load;
+        var token = load.Token;
+        RecentSolutionsMenu.IsEnabled = false;
+        CommandManager.InvalidateRequerySuggested();
+        Status.Text = $"{directory} 읽는 중…";
+        try
+        {
+            var (project, root, files) = await Task.Run(() =>
+            {
+                var opened = FolderProject.Open(directory, type);
+                var (tree, count) = opened.ReadTree(token);
+                return (opened, tree, count);
+            }, token);
+            token.ThrowIfCancellationRequested();
+            var stateSaved = SaveWorkspaceTree();
+            activeSolution = null;
+            folderProject = project;
+            Breakpoints.Open(project.Directory);
+            InitializeWorkspaceTree(root, WorkspaceState.Read(project.StatePath));
+            WindowPlacement.Restore(project.StatePath, this);
+            SetSolutionConfigurations([], null);
+            ExplorerSearch.Clear();
+            SolutionTree.ItemsSource = new[] { root };
+            UpdateExplorerName();
+            RefreshGitStatus();
+            Title = $"{AppTitle} · {project.Name}";
+            WorkArea.Visibility = Visibility.Collapsed;
+            var historySaved = recentSolutions.Record(project.Directory);
+
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            token.ThrowIfCancellationRequested();
+            if (floatingWindow is not null && IsActive)
+                floatingWindow.Activate();
+            if (!RestoreExplorerSelection(focus: true))
+                FocusSolutionTree(root);
+            pendingSelection = null;
+            Status.Text = $"{project.Name} · {project.Type} 프로젝트 · 파일 {files}개";
+            if (!historySaved)
+                Status.Text += " · 최근 프로젝트 저장 실패";
+            if (!stateSaved)
+                Status.Text += " · 이전 탐색기 상태 저장 실패";
+        }
+        catch (Exception) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Status.Text = "폴더를 열 수 없습니다.";
+            MessageBox.Show(this, error.Message, "프로젝트 열기", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            if (solutionLoad == load)
+            {
+                solutionLoad = null;
+                if (!closing)
+                {
+                    RefreshRecentSolutionsMenu();
+                    CommandManager.InvalidateRequerySuggested();
+                }
+            }
+        }
+    }
+
+    private void FocusSolutionTree(ExplorerNode root)
+    {
+        SolutionTree.UpdateLayout();
+        if (SolutionTree.ItemContainerGenerator.ContainerFromItem(root) is TreeViewItem rootItem)
+            rootItem.Focus();
+        else
+            SolutionTree.Focus();
+    }
+
+    // The label names the configuration in use; without one it only says what the arrow beside it does.
+    // The configuration in use also decides the Python version the editors go by: that of its interpreter.
+    private async void ShowRunConfigurationName()
+    {
+        var project = folderProject;
+        var stored = project is null ? null : RunConfigurations.Read(project.Directory);
+        var selected = stored?.Items.FirstOrDefault(item => item.Name.Length > 0 && item.Name == stored.Selected);
+        hasRunConfiguration = stored is { Items.Count: > 0 };
+        UpdateDebugUi();
+        CommandManager.InvalidateRequerySuggested();
+        RunConfigurationName.Text = selected?.Name ?? "Edit Configuration";
+        if (selected is not null && project!.Type == FolderProjectType.Go)
+            GoLanguage.Executable = ResolveInterpreter(selected.Interpreter, project.Directory, "go");
+        if (selected is null || project!.Type != FolderProjectType.Python)
+        {
+            PythonEditorSupport.SetLanguage(Task.FromResult(PythonLanguage.Latest));
+            return;
+        }
+
+        var interpreter = ResolveInterpreter(selected.Interpreter, project!.Directory);
+        var task = PythonLanguage.ForInterpreterAsync(interpreter);
+        PythonEditorSupport.SetLanguage(task);
+        var language = await task;
+        if (closing || !ReferenceEquals(folderProject, project))
+            return;
+        Status.Text = language.Detected
+            ? $"{selected.Name} · Python {language.VersionText} 문법 적용 ({interpreter})"
+            : $"{selected.Name} · 인터프리터의 버전을 확인할 수 없어 최신(Python {language.VersionText}) 문법을 적용합니다. ({interpreter})";
+    }
+
+    private void EditRunConfigurations(object sender, RoutedEventArgs e)
+    {
+        if (folderProject is not { } project)
+            return;
+
+        var dialog = new RunConfigurationsWindow(project.Directory, project.Type) { Owner = this };
+        dialog.ShowDialog();
+        // Apply saves too, so a cancelled window may still have changed something.
+        if (dialog.Changed && ReferenceEquals(folderProject, project))
+            ShowRunConfigurationName();
+    }
+
+    private void SetSolutionConfigurations(IReadOnlyList<SolutionConfiguration> configurations, WorkspaceState? state)
+    {
+        // A solution has its build configurations there, a Python folder its run configurations.
+        var python = folderProject is not null;
+        SolutionToolbar.Visibility = activeSolution is null && !python ? Visibility.Collapsed : Visibility.Visible;
+        SolutionBar.Visibility = activeSolution is null ? Visibility.Collapsed : Visibility.Visible;
+        PythonBar.Visibility = python ? Visibility.Visible : Visibility.Collapsed;
+        ShowRunConfigurationName();
+        ConfigurationPicker.ItemsSource = configurations;
+        ConfigurationPicker.IsEnabled = configurations.Count > 0;
+        var restored = configurations.FirstOrDefault(configuration =>
+            StringComparer.OrdinalIgnoreCase.Equals(configuration.Name, state?.Configuration));
+        ConfigurationPicker.SelectedItem = restored ?? configurations.FirstOrDefault();
+        UpdatePlatforms(restored is null ? null : state?.Platform);
+    }
+
+    private void ConfigurationChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdatePlatforms(PlatformPicker.SelectedItem as string);
+
+    private void UpdatePlatforms(string? preferred)
+    {
+        var platforms = (ConfigurationPicker.SelectedItem as SolutionConfiguration)?.Platforms ?? [];
+        updatingPlatformPicker = true;
+        try
+        {
+            PlatformPicker.ItemsSource = platforms;
+            PlatformPicker.IsEnabled = platforms.Count > 0;
+            PlatformPicker.SelectedItem = platforms.FirstOrDefault(platform =>
+                StringComparer.OrdinalIgnoreCase.Equals(platform, preferred)) ?? platforms.FirstOrDefault();
+        }
+        finally
+        {
+            updatingPlatformPicker = false;
+        }
+        RefreshEditorSymbols();
+    }
+
+    private void ChangeDock(object sender, RoutedEventArgs e) =>
+        SetDock(Enum.Parse<DockPosition>((string)((MenuItem)sender).Tag));
+
+    private void ShowDockMenu(object sender, RoutedEventArgs e)
+    {
+        // The menu of the title bar, under the button.
+        var button = (Button)sender;
+        var menu = ExplorerTitleBar.ContextMenu;
+        menu.PlacementTarget = button;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    // After the button showed it under itself, a right click shows it at the pointer again.
+    private void ResetDockMenu(object sender, RoutedEventArgs e) =>
+        ((ContextMenu)sender).Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+
+    private void CheckDockMenu(object sender, RoutedEventArgs e)
+    {
+        foreach (var item in ((ContextMenu)sender).Items.OfType<MenuItem>())
+            item.IsChecked = (string)item.Tag == dockPosition.ToString();
+    }
+
+    private void ToggleFloating(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2)
+            SetDock(dockPosition == DockPosition.Floating ? lastDock : DockPosition.Floating);
+    }
+
+    private void SetDock(DockPosition position)
+    {
+        if (position == dockPosition)
+            return;
+
+        if (dockPosition != DockPosition.Floating)
+        {
+            lastDock = dockPosition;
+            var currentWidth = DockHost.ActualWidth;
+            if (currentWidth >= 220)
+                dockWidth = currentWidth;
+        }
+
+        DockHost.Content = null;
+        if (floatingWindow is { } window)
+        {
+            floatingWindow = null;
+            window.Content = null;
+            window.Close();
+        }
+
+        dockPosition = position;
+        var isFloating = position == DockPosition.Floating;
+        var isLeft = position == DockPosition.Left;
+        LeftColumn.MinWidth = isLeft ? 220 : 0;
+        RightColumn.MinWidth = position == DockPosition.Right ? 220 : 0;
+        LeftColumn.Width = isLeft ? new GridLength(dockWidth) : new GridLength(1, GridUnitType.Star);
+        RightColumn.Width = new GridLength(isFloating || isLeft ? 0 : dockWidth);
+        DividerColumn.Width = new GridLength(isFloating ? 0 : 5);
+        Divider.Visibility = isFloating ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumn(WorkArea, isLeft ? 2 : 0);
+        Grid.SetColumn(EditorTabs, isLeft ? 2 : 0);
+        Grid.SetColumn(DockHost, isLeft ? 0 : 2);
+        if (isLeft)
+            RightColumn.Width = new GridLength(1, GridUnitType.Star);
+
+        if (!isFloating)
+        {
+            DockHost.Content = Explorer;
+            return;
+        }
+
+        var floating = new Window
+        {
+            Owner = this,
+            Title = ExplorerName,
+            Content = Explorer,
+            Width = dockWidth,
+            Height = Math.Max(350, ActualHeight - 80),
+            MinWidth = 220,
+            MinHeight = 220,
+            ShowInTaskbar = false,
+            UseLayoutRounding = true,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        floatingWindow = floating;
+        floating.DpiChanged += (_, _) => InvalidateDpiLayout();
+        floating.Activated += (_, _) => RefreshGitStatus();
+        floating.Closed += (_, _) =>
+        {
+            if (closing || floatingWindow != floating)
+                return;
+
+            floatingWindow = null;
+            floating.Content = null;
+            SetDock(lastDock);
+        };
+        floating.Show();
+    }
+}
