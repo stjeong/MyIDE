@@ -7,11 +7,26 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>MyIDE.ico</ApplicationIcon>
-    <Version>0.1.157</Version>
+    <Version>0.1.159</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" Version="4.14.0" />
   </ItemGroup>
+  <!-- The debugger for .NET Framework programs, in the bitness of each kind of program: built with
+       MyIDE into fxdebug\x64 and fxdebug\x86 beside it, and published with it. -->
+  <Target Name="BuildFxDebug" AfterTargets="Build">
+    <MSBuild Projects="..\fxdebug\FxDebug.csproj" RemoveProperties="RuntimeIdentifier;SelfContained;PublishDir;TargetFramework;PublishSingleFile" Targets="Restore" Properties="Configuration=Release;FxDebugRestore=1" />
+    <MSBuild Projects="..\fxdebug\FxDebug.csproj" RemoveProperties="RuntimeIdentifier;SelfContained;PublishDir;TargetFramework;PublishSingleFile" Targets="Build"
+             Properties="Configuration=Release;Platform=x64;PlatformTarget=x64;OutDir=$([System.IO.Path]::GetFullPath('$(OutDir)'))fxdebug\x64\" />
+    <MSBuild Projects="..\fxdebug\FxDebug.csproj" RemoveProperties="RuntimeIdentifier;SelfContained;PublishDir;TargetFramework;PublishSingleFile" Targets="Build"
+             Properties="Configuration=Release;Platform=x86;PlatformTarget=x86;OutDir=$([System.IO.Path]::GetFullPath('$(OutDir)'))fxdebug\x86\" />
+  </Target>
+  <Target Name="PublishFxDebug" AfterTargets="Publish">
+    <ItemGroup>
+      <FxDebugFile Include="$(OutDir)fxdebug\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FxDebugFile)" DestinationFiles="@(FxDebugFile->'$(PublishDir)fxdebug\%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
 </Project>
 

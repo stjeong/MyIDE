@@ -131,7 +131,7 @@ public partial class MainWindow
         var shell = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
         var values = ParseEnvironment(configuration.Environment);
         ProcessStartInfo start;
-        GoDebugger? session = null;
+        DapDebugger? session = null;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(binary)!);
@@ -155,7 +155,7 @@ public partial class MainWindow
                     return;
                 }
                 var buildFlags = DelveFlags(configuration.ToolArguments);
-                session = new GoDebugger(whole ? buildDirectory : target, SplitArguments(configuration.Parameters), directory,
+                session = DapDebugger.Go(whole ? buildDirectory : target, SplitArguments(configuration.Parameters), directory,
                     values, binary, buildFlags);
                 start = new ProcessStartInfo(shell)
                 {

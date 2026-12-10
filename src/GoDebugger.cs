@@ -27,9 +27,10 @@ internal interface IDebugSession
     void Stop();
 }
 
-// One debugged run of a Go program, through Delve: "dlv dap" runs in the console window, builds
-// and runs the program, and is talked to here with the Debug Adapter Protocol.
-internal sealed class GoDebugger : IDebugSession
+// One debugged run through a debugger that speaks the Debug Adapter Protocol over a port.
+// Go, through Delve: "dlv dap" runs in the console window, builds and runs the program.
+// .NET, through netcoredbg: it runs unseen, and what the program writes comes here as events.
+internal sealed class DapDebugger : IDebugSession
 {
     private const int MaxFramesWithVariables = 20;
 
@@ -43,23 +44,42 @@ internal sealed class GoDebugger : IDebugSession
     private int sequence;
     private int thread = 1;
     private bool ended, configured;
+    private readonly string adapter;
+    // netcoredbg starts the program at "configurationDone" and has to know the launch by then, while
+    // it says "initialized" before it is asked to launch; dlv says it when the program is built.
+    private readonly TaskCompletionSource? launched;
 
-    // program: a Go file or the directory of a package. binary: where the debugged build goes.
-    // buildFlags: what "go build" is given besides, as on a command line.
-    public GoDebugger(string program, string[] arguments, string directory, IDictionary<string, string> environment, string binary,
-        string buildFlags = "")
+    private DapDebugger(string adapter, object launch)
     {
         using (var probe = new TcpListener(IPAddress.Loopback, 0))
         {
             probe.Start();
             Port = ((IPEndPoint)probe.LocalEndpoint).Port;
         }
-        launch = new
-        {
-            request = "launch", mode = "debug", program, args = arguments, cwd = directory, env = environment, output = binary,
-            buildFlags, stopOnEntry = false
-        };
+        this.adapter = adapter;
+        this.launch = launch;
+        launched = adapter == "coreclr" ? new TaskCompletionSource() : null;
     }
+
+    // program: a Go file or the directory of a package. binary: where the debugged build goes.
+    // buildFlags: what "go build" is given besides, as on a command line.
+    public static DapDebugger Go(string program, string[] arguments, string directory, IDictionary<string, string> environment,
+        string binary, string buildFlags = "") => new("go", new
+    {
+        request = "launch", mode = "debug", program, args = arguments, cwd = directory, env = environment, output = binary,
+        buildFlags, stopOnEntry = false
+    });
+
+    // program: the .dll of a .NET program, which dotnet runs, or an executable.
+    public static DapDebugger DotNet(string program, string[] arguments, string directory, IDictionary<string, string> environment) =>
+        new("coreclr", new
+        {
+            request = "launch", program, args = arguments, cwd = directory, env = environment, stopAtEntry = false,
+            justMyCode = true
+        });
+
+    // What the program wrote, where the debugger passes it on: the text and whether it is an error.
+    public event Action<string, bool>? Output;
 
     // What dlv is told to listen on.
     public int Port { get; }
@@ -100,12 +120,13 @@ internal sealed class GoDebugger : IDebugSession
             var reading = ReadAsync(stream);
             await RequestAsync("initialize", new
             {
-                clientID = "myide", adapterID = "go", linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path"
+                clientID = "myide", adapterID = adapter, linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path"
             });
             try
             {
                 // Answered once the program is built, which is also when breakpoints are asked for.
                 await RequestAsync("launch", launch);
+                launched?.TrySetResult();
             }
             catch (DapException error)
             {
@@ -192,6 +213,18 @@ internal sealed class GoDebugger : IDebugSession
                 _ = ReportStopAsync(reason, text);
                 break;
             case "output":
+                if (adapter == "coreclr")
+                {
+                    if (body.TryGetProperty("output", out var written) && written.GetString() is { Length: > 0 } words)
+                    {
+                        var kind = body.TryGetProperty("category", out var sort) ? sort.GetString() : "";
+                        if (kind is "stdout" or "stderr")
+                            Output?.Invoke(words, kind == "stderr");
+                        else if (output.Length < 20000)
+                            output.Append(words);
+                    }
+                    break;
+                }
                 // What dlv itself says, such as the errors of the build; the program writes to the console.
                 if (output.Length < 20000 && body.TryGetProperty("output", out var line) &&
                     (!body.TryGetProperty("category", out var category) || category.GetString() != "stdout"))
@@ -207,11 +240,20 @@ internal sealed class GoDebugger : IDebugSession
     {
         try
         {
+            if (launched is not null)
+                await launched.Task.WaitAsync(cancel.Token);
             foreach (var (file, breakpoints) in Breakpoints.All.ToArray())
                 await SendBreakpointsAsync(file, breakpoints);
             Breakpoints.Changed += BreakpointsChanged;
             configured = true;
             await RequestAsync("configurationDone", new { });
+        }
+        catch (DapException error) when (launched is not null && !ended)
+        {
+            // The program could not be started: not a .NET program, or its runtime is missing.
+            var details = output.ToString().Trim();
+            Failed?.Invoke(details.Length == 0 ? error.Message : $"{error.Message}\n\n{details}");
+            _ = DisconnectAsync();
         }
         catch (Exception error) when (error is DapException or IOException or ObjectDisposedException or OperationCanceledException)
         {
@@ -324,10 +366,27 @@ internal sealed class GoDebugger : IDebugSession
         Resumed?.Invoke();
     }
 
-    public void Pause()
+    public async void Pause()
     {
-        if (!IsStopped && !ended && configured)
-            Send("pause", new { threadId = thread });
+        if (IsStopped || ended || !configured)
+            return;
+        if (adapter == "coreclr")
+        {
+            // It wants a thread that exists, and none is known before the program has stopped once.
+            try
+            {
+                var threads = await RequestAsync("threads", new { });
+                if (threads.GetProperty("threads").EnumerateArray().FirstOrDefault() is { ValueKind: JsonValueKind.Object } first)
+                    thread = first.GetProperty("id").GetInt32();
+            }
+            catch (Exception error) when (error is DapException or IOException or ObjectDisposedException
+                                              or OperationCanceledException or KeyNotFoundException or InvalidOperationException)
+            {
+            }
+            if (IsStopped || ended)
+                return;
+        }
+        Send("pause", new { threadId = thread });
     }
 
     public void Stop() => _ = DisconnectAsync();
@@ -362,7 +421,7 @@ internal sealed class GoDebugger : IDebugSession
         waiting.Clear();
         if (client is null)
         {
-            // dlv was never reached, so it cannot be told to end.
+            // The debugger was never reached, so it cannot be told to end.
             try
             {
                 if (host is { HasExited: false })
@@ -373,6 +432,32 @@ internal sealed class GoDebugger : IDebugSession
             }
         }
         client?.Close();
+        if (adapter == "coreclr" && host is { } unseen)
+        {
+            // It has no window to close, so it must not outlive the session. By its number and the
+            // time it started, as the process object is given up when the session ends.
+            try
+            {
+                var (id, started) = (unseen.Id, unseen.StartTime);
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(1500);
+                    try
+                    {
+                        using var left = Process.GetProcessById(id);
+                        if (left.StartTime == started)
+                            left.Kill(true);
+                    }
+                    catch (Exception error) when (error is ArgumentException or InvalidOperationException
+                                                      or System.ComponentModel.Win32Exception)
+                    {
+                    }
+                });
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
         Ended?.Invoke();
     }
 }

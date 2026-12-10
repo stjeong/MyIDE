@@ -81,11 +81,13 @@ MyIDE.exe D:\work\service Go
 
 | 대상 | Ctrl+F5 | F5 |
 | --- | --- | --- |
-| C# 솔루션 | Startup Project를 빌드 후 실행 | Ctrl+F5와 같음 (.NET 디버거 없음) |
+| C# 솔루션 | Startup Project를 빌드 후 실행 | 디버그: .NET은 netcoredbg, .NET Framework는 내장 디버거(FxDebug) |
 | Python 프로젝트 | Run/Debug Configuration으로 실행 | 디버그 (중단점, 단계 실행, 호출 스택) |
 | Go 프로젝트 | `go build` 후 실행 | Delve로 디버그 |
 
 - Run/Debug Configuration에서 인터프리터(또는 Go 실행 파일), 대상, 인자, 작업 디렉터리, 환경 변수를 지정합니다. Go는 "Go tool arguments"로 빌드 인자를 따로 줄 수 있습니다.
+- C# 디버깅에 쓰는 netcoredbg가 없으면 물어본 뒤 GitHub에서 내려받아 `%LOCALAPPDATA%\MyIDE\netcoredbg`에 설치합니다. 디버그 중 프로그램의 표준 출력은 "빌드 출력"에 표시됩니다.
+- .NET Framework 프로그램은 MyIDE에 포함된 FxDebug(`fxdebug` 폴더, 런타임의 ICorDebug 인터페이스를 직접 사용)로 디버그합니다. 64비트와 32비트 프로그램, Windows PDB와 portable PDB를 지원합니다. 조건부 중단점, 변수 펼쳐 보기, 식 계산은 아직 없습니다.
 - Go가 설치돼 있지 않으면 대화상자에서 최신 버전을 내려받아 원하는 디렉터리에 설치할 수 있습니다.
 - 실행 가능한 프로젝트가 없는 솔루션은 Startup Project를 고르고, 실행할 프로그램·인자·작업 디렉터리·환경 변수를 "디버그 설정"으로 지정합니다.
 

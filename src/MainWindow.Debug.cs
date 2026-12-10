@@ -19,7 +19,9 @@ public partial class MainWindow
     {
         if (debugger is null)
         {
-            if (CanDebug)
+            if (activeSolution is not null)
+                _ = RunStartupProjectAsync(debug: true);
+            else if (CanDebug)
                 RunSelectedConfiguration(debug: true);
         }
         else
@@ -75,7 +77,7 @@ public partial class MainWindow
             return;
 
         if (key == Key.F5 && !shift && debugger is null && activeSolution is not null)
-            _ = RunStartupProjectAsync();
+            _ = RunStartupProjectAsync(debug: true);
         else if (key == Key.F5 && !shift && (debugger is null ? CanDebug : debugger.IsStopped))
             StartOrContinueDebug(this, e);
         else if (key == Key.F5 && shift && debugger is not null)
@@ -93,7 +95,8 @@ public partial class MainWindow
     {
         var stopped = debugger is { IsStopped: true };
         // Loading ends without a word to this method, so it is asked about again when the button is used.
-        DebugButton.IsEnabled = debugger is null && folderProject is not null && hasRunConfiguration;
+        DebugButton.IsEnabled = debugger is null &&
+                                (folderProject is not null && hasRunConfiguration || activeSolution is not null);
         ContinueButton.IsEnabled = stopped;
         PauseButton.IsEnabled = debugger is { IsStopped: false };
         foreach (var button in new[] { DebugButton, ContinueButton, PauseButton })

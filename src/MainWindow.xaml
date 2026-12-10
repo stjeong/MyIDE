@@ -93,7 +93,7 @@
             <ToolBar x:Name="PythonBar" Background="{DynamicResource Brush252C39}" Foreground="{DynamicResource BrushEDF0F6}"
                      Padding="8,3" Visibility="Collapsed">
                 <TextBlock x:Name="RunConfigurationName" Text="Edit Configuration" VerticalAlignment="Center" Margin="4,0,2,0"/>
-                <Button Click="EditRunConfigurations" Padding="5,6" ToolTip="Run/Debug Configurations"
+                <Button x:Name="EditConfigurationButton" Click="EditRunConfigurations" Padding="5,6" ToolTip="Run/Debug Configurations"
                         AutomationProperties.Name="Edit Configuration">
                     <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
                 </Button>

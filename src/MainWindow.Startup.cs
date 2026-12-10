@@ -58,10 +58,12 @@ public partial class MainWindow
             Status.Text = "Startup 프로젝트를 저장할 수 없습니다.";
     }
 
-    // Builds the solution and starts its startup project. There is no debugger for .NET here, so
-    // F5 starts the program the same way Ctrl+F5 does.
-    private async Task RunStartupProjectAsync()
+    // Builds the solution and starts its startup project; debug: under a debugger, which is
+    // netcoredbg for a .NET (Core) program and FxDebug of this program for a .NET Framework one.
+    private async Task RunStartupProjectAsync(bool debug = false)
     {
+        if (debugger is not null)
+            return;
         if (activeSolution is not { Root.PathHint: { } solutionPath } solution || projectOperation is not null ||
             solutionLoad is not null || renaming || closing)
             return;
@@ -117,6 +119,9 @@ public partial class MainWindow
         {
             ProcessStartInfo start;
             string shown, directory;
+            string debugProgram;
+            string[] debugArguments = [];
+            IDictionary<string, string> debugEnvironment = new Dictionary<string, string>();
             if (settings is not null)
             {
                 var projectDirectory = Path.GetDirectoryName(project.Path)!;
@@ -130,6 +135,9 @@ public partial class MainWindow
                 foreach (var (name, value) in settings.Environment)
                     start.Environment[name] = value;
                 shown = $"\"{program}\" {arguments}".TrimEnd();
+                debugProgram = program;
+                debugArguments = SplitArguments(arguments);
+                debugEnvironment = settings.Environment.ToDictionary(pair => pair.Key, pair => pair.Value);
             }
             else
             {
@@ -147,6 +155,7 @@ public partial class MainWindow
                     return;
                 }
                 directory = Path.GetDirectoryName(target)!;
+                debugProgram = target;
                 // A .NET program is a .dll with a host beside it; without the host, dotnet runs it.
                 var host = Path.ChangeExtension(target, ".exe");
                 var command = target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? $"\"{target}\""
@@ -167,6 +176,12 @@ public partial class MainWindow
                         Arguments = $"/d /s /c \"{command} & echo. & pause\"", WorkingDirectory = directory, UseShellExecute = false
                     };
                 }
+            }
+
+            if (debug)
+            {
+                await StartDotNetDebugAsync(node.Name, debugProgram, debugArguments, directory, debugEnvironment);
+                return;
             }
 
             var text = new StringBuilder();

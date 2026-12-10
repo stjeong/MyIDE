@@ -146,7 +146,11 @@ public partial class MainWindow
         var editor = CreateTextEditor(file.Text);
         var csharp = Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase)
             ? new CSharpEditorSupport(editor, path) : null;
-        if (PythonEditorSupport.Handles(path))
+        if (csharp is not null)
+        {
+            _ = new BreakpointSupport(editor, path);
+        }
+        else if (PythonEditorSupport.Handles(path))
         {
             _ = new PythonEditorSupport(editor, path);
             _ = new BreakpointSupport(editor, path);

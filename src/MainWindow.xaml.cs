@@ -293,7 +293,8 @@ public partial class MainWindow : Window
             var stateSaved = SaveWorkspaceTree();
             var savedState = WorkspaceState.Read(solution.Root.PathHint!);
             folderProject = null;
-            Breakpoints.Open(null);
+            // The breakpoints of a solution are kept beside it, as those of a folder project are.
+            Breakpoints.Open(Path.GetDirectoryName(solution.Root.PathHint!));
             InitializeWorkspaceTree(solution.Root, savedState);
             WindowPlacement.Restore(solution.Root.PathHint!, this);
             activeSolution = solution;
@@ -557,8 +558,11 @@ public partial class MainWindow : Window
         var python = folderProject is not null;
         SolutionToolbar.Visibility = activeSolution is null && !python ? Visibility.Collapsed : Visibility.Visible;
         SolutionBar.Visibility = activeSolution is null ? Visibility.Collapsed : Visibility.Visible;
-        PythonBar.Visibility = python ? Visibility.Visible : Visibility.Collapsed;
+        // The run and debug buttons are for both; the run configuration only for a folder project.
+        PythonBar.Visibility = python || activeSolution is not null ? Visibility.Visible : Visibility.Collapsed;
+        RunConfigurationName.Visibility = EditConfigurationButton.Visibility = python ? Visibility.Visible : Visibility.Collapsed;
         ShowRunConfigurationName();
+        UpdateDebugUi();
         ConfigurationPicker.ItemsSource = configurations;
         ConfigurationPicker.IsEnabled = configurations.Count > 0;
         var restored = configurations.FirstOrDefault(configuration =>
