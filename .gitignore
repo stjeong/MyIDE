@@ -6,3 +6,5 @@ obj/
 requirements.txt
 .claude/
 .claude.conv.*
+~syncthing~*
+*_wpftmp.csproj

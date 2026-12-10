@@ -10,7 +10,7 @@ namespace MyIDE;
 // "해결" beside an error of the list that a command is known to settle; for a project that needs
 // a .NET SDK that is not installed, its installer. NETSDK1112, a runtime pack
 // that was not downloaded, and NETSDK1064, a package that was not found: "dotnet restore" of the
-// projects that reported it. NETSDK1147, workloads that are not installed: "dotnet workload restore".
+// projects that reported it. XA5300, no Android SDK: the InstallAndroidDependencies target. NETSDK1147, workloads that are not installed: "dotnet workload restore".
 public partial class MainWindow
 {
     private async void FixProblem(object sender, RoutedEventArgs e)
@@ -54,6 +54,17 @@ public partial class MainWindow
             return;
         }
 
+        // What dotnet is given for a project, and what is done once it has succeeded for all.
+        Func<string, List<string>> argumentsOf = target => [.. problem.FixCommand.Split(' '), target];
+        Action? succeeded = null;
+        if (problem.IsMissingAndroidSdk)
+        {
+            if (AndroidInstall(targets) is not { } install)
+                return;
+            command = "dotnet build -t:InstallAndroidDependencies";
+            (argumentsOf, succeeded) = install;
+        }
+
         using var operation = new CancellationTokenSource();
         projectOperation = operation;
         var token = operation.Token;
@@ -69,7 +80,8 @@ public partial class MainWindow
         {
             foreach (var target in targets)
             {
-                lines.Enqueue($"> {command} \"{target}\"");
+                var arguments = argumentsOf(target);
+                lines.Enqueue("> dotnet " + string.Join(' ', arguments.Select(word => word.Contains(' ') ? $"\"{word}\"" : word)));
                 var start = new ProcessStartInfo("dotnet")
                 {
                     WorkingDirectory = Path.GetDirectoryName(target)!, UseShellExecute = false, CreateNoWindow = true,
@@ -79,9 +91,8 @@ public partial class MainWindow
                 start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
                 if (!ProjectBuild.UseMsBuildServer)
                     start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-                foreach (var word in problem.FixCommand.Split(' '))
+                foreach (var word in arguments)
                     start.ArgumentList.Add(word);
-                start.ArgumentList.Add(target);
                 var result = await Task.Run(async () =>
                 {
                     using var process = Process.Start(start) ?? throw new InvalidOperationException("dotnet을 실행할 수 없습니다.");
@@ -113,6 +124,8 @@ public partial class MainWindow
                 if (result != 0)
                     failed++;
             }
+            if (failed == 0)
+                succeeded?.Invoke();
             if (!closing)
                 Status.Text = failed == 0 ? $"{command} 완료 · 다시 빌드하세요." : $"{command} 실패 ({failed}개)";
         }
