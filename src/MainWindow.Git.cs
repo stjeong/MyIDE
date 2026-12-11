@@ -232,6 +232,9 @@ public partial class MainWindow
             return;
 
         CommitMessage.Clear();
+        await CloseCommittedDiffsAsync();
+        if (closing)
+            return;
         RefreshDiffBases();
         var committed = output.Split('\n')[0].Trim();
         Status.Text = committed;
@@ -246,6 +249,44 @@ public partial class MainWindow
             RefreshDiffBases();
         if (!closing)
             Status.Text = $"{committed} · {followUp} {(succeeded ? "완료" : "실패")}";
+    }
+
+    // After a commit: closes the Diff tabs of the files that are not among the changes any more,
+    // which have nothing left to show. One whose editor has edits that are not saved stays.
+    private async Task CloseCommittedDiffsAsync()
+    {
+        if (WorkspacePath is not { } workspace)
+            return;
+        GitChanges? changes;
+        try
+        {
+            changes = await Task.Run(() => GitStatus.ReadChangesAsync(workspace, CancellationToken.None));
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return;
+        }
+        if (closing || changes is null)
+            return;
+        var unstaged = Paths(changes.Files);
+        var staged = Paths(changes.Staged);
+        foreach (var tab in AllTabs().ToArray())
+        {
+            var gone = tab switch
+            {
+                // The working file beside its committed text, with an editor on the right.
+                { Content: DiffView { ReloadBase: not null }, Tag: EditorTab document } =>
+                    !document.Editor.IsModified && !unstaged.Contains(document.Path) && !staged.Contains(document.Path),
+                { Tag: ToolTab { Kind: "Diff" } tool } => !unstaged.Contains(tool.Path),
+                { Tag: ToolTab { Kind: "Diff (Staged)" } tool } => !staged.Contains(tool.Path),
+                _ => false
+            };
+            if (gone)
+                CloseEditor(tab);
+        }
+
+        static HashSet<string> Paths(IReadOnlyList<GitChange> list) =>
+            list.Select(change => change.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private void ConfigureGitChangeMenu(object sender, ContextMenuEventArgs e)

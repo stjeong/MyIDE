@@ -89,6 +89,11 @@
                 <Label Content="Platform" Foreground="{DynamicResource BrushEDF0F6}" Target="{Binding ElementName=PlatformPicker}"
                        Margin="12,0,0,0"/>
                 <ComboBox x:Name="PlatformPicker" MinWidth="108" IsEnabled="False" SelectionChanged="PlatformChanged"/>
+                <Label x:Name="DeviceLabel" Content="Device" Foreground="{DynamicResource BrushEDF0F6}" Margin="12,0,0,0"
+                       Target="{Binding ElementName=DevicePicker}" Visibility="Collapsed"/>
+                <ComboBox x:Name="DevicePicker" MinWidth="220" DisplayMemberPath="Display" Visibility="Collapsed"
+                          DropDownOpened="RefreshDevices" AutomationProperties.Name="Device"
+                          ToolTip="Android 에뮬레이터와 연결된 기기 (Startup Project가 .NET MAUI일 때)"/>
             </ToolBar>
             <ToolBar x:Name="PythonBar" Background="{DynamicResource Brush252C39}" Foreground="{DynamicResource BrushEDF0F6}"
                      Padding="8,3" Visibility="Collapsed">

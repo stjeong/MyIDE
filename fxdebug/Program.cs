@@ -12,11 +12,13 @@ namespace FxDebug
 {
     // FxDebug --server=PORT: waits for MyIDE on the port and speaks the Debug Adapter Protocol with
     // it, the part of it MyIDE uses, about one .NET Framework program run under the Engine.
+    // With --mono the program is one on the Mono runtime, as on an Android device, that waits for a
+    // debugger on the port the launch request names as its program.
     internal static class Program
     {
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         private static readonly object Writing = new object();
-        private static readonly Engine Engine = new Engine();
+        private static IDebugEngine Engine;
         private static Stream stream;
         private static int sequence;
         private static Dictionary<string, object> launch;
@@ -30,6 +32,7 @@ namespace FxDebug
                 if (argument.StartsWith("--server=", StringComparison.Ordinal))
                     port = int.Parse(argument.Substring(9));
             }
+            Engine = args.Contains("--mono") ? (IDebugEngine)new MonoEngine() : new Engine();
             var listener = new TcpListener(IPAddress.Loopback, port);
             listener.Start();
             using (var client = listener.AcceptTcpClient())

@@ -27,8 +27,10 @@ namespace FxDebug
     // The debugger itself: starts a .NET Framework program under the debugging interface of the
     // runtime (ICorDebug) and answers its events. The runtime calls back on a thread of its own, and
     // the program stays stopped after an event until Continue is called.
-    internal sealed class Engine : ICorDebugManagedCallback, ICorDebugManagedCallback2
+    internal sealed class Engine : IDebugEngine, ICorDebugManagedCallback, ICorDebugManagedCallback2
     {
+        List<StackEntry> IDebugEngine.StackOf(uint threadId) => StackOf(threadId);
+
         [ComImport, Guid("D332DB9E-B9B3-4125-8207-A14884F53216"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface ICLRMetaHost
         {

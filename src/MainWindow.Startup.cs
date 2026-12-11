@@ -41,6 +41,7 @@ public partial class MainWindow
             project.SetStartup(project == startup);
         if (ExplorerFiltered)
             ApplyExplorerSearch();
+        _ = RefreshDevicesAsync();
     }
 
     private void SetStartupProject(object sender, RoutedEventArgs e)
@@ -96,6 +97,20 @@ public partial class MainWindow
         }
         if (node.SolutionEntryId is not { } id || node.SourceProject is not { } project)
             return;
+
+        // A .NET MAUI project with a device chosen in the toolbar is installed and started there.
+        // Without one it is not started at all: it is not a program of this computer.
+        if (DevicePicker.Visibility == Visibility.Visible)
+        {
+            if (DevicePicker.SelectedItem is not AndroidDevice { Id.Length: > 0 })
+                await RefreshDevicesAsync();
+            if (DevicePicker.SelectedItem is AndroidDevice { Id.Length: > 0 } device)
+                await RunOnAndroidAsync(node.Name, project.Path, device, debug);
+            else
+                MessageBox.Show(this, "실행할 Device 목록이 비어 있습니다.\nAndroid 에뮬레이터를 만들거나 USB 디버깅을 켠 기기를 연결한 뒤 다시 실행하세요.",
+                    $"{(debug ? "Debug" : "Run")} - {node.Name}", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
 
         DebugSettings? settings = null;
         if (!IsRunnable(node))
