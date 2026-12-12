@@ -8,12 +8,16 @@ using System.Text.Json;
 
 namespace MyIDE;
 
-internal sealed record DebugVariable(string Name, string Value, string Type)
+// Reference: the number a debug adapter asks for its members by; Expression: what the Python helper
+// evaluates to get it. Expandable: it has members to show below it.
+internal sealed record DebugVariable(string Name, string Value, string Type, int Reference = 0, string? Expression = null,
+    bool Expandable = false)
 {
     public string TypeNote => $"    ({Type})";
 }
 
-internal sealed record DebugFrame(string File, int Line, string Name, IReadOnlyList<DebugVariable> Variables)
+// Id: what the debugger knows the frame by.
+internal sealed record DebugFrame(string File, int Line, string Name, IReadOnlyList<DebugVariable> Variables, int Id = 0)
 {
     public string Display => $"{Name}  -  {Path.GetFileName(File)}:{Line}";
 }
@@ -88,13 +92,19 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
             {
                 using var message = JsonDocument.Parse(line);
                 var root = message.RootElement;
+                if (root.GetProperty("event").GetString() == "value")
+                {
+                    // The answer to a question about a value.
+                    if (asked.Remove(root.GetProperty("id").GetInt32(), out var answer))
+                        answer.TrySetResult(root.Clone());
+                    continue;
+                }
                 if (root.GetProperty("event").GetString() != "stopped")
                     continue;
-                var frames = root.GetProperty("stack").EnumerateArray().Select(frame => new DebugFrame(
+                var frames = root.GetProperty("stack").EnumerateArray().Select((frame, index) => new DebugFrame(
                     frame.GetProperty("file").GetString() ?? "", frame.GetProperty("line").GetInt32(),
                     frame.GetProperty("name").GetString() ?? "",
-                    [.. frame.GetProperty("locals").EnumerateArray().Select(item =>
-                        new DebugVariable(item[0].GetString() ?? "", item[1].GetString() ?? "", item[2].GetString() ?? ""))])).ToList();
+                    [.. frame.GetProperty("locals").EnumerateArray().Select(VariableOf)], index)).ToList();
                 IsStopped = true;
                 Stopped?.Invoke(root.GetProperty("reason").GetString() ?? "",
                     root.TryGetProperty("error", out var error) ? error.GetString() : null, frames);
@@ -110,6 +120,48 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
         {
             End();
         }
+    }
+
+    private readonly Dictionary<int, TaskCompletionSource<JsonElement>> asked = [];
+    private int nextAsked;
+
+    // [name, value, type, has members, expression]: the last is the name itself where it is left out.
+    private static DebugVariable VariableOf(JsonElement item)
+    {
+        var name = item[0].GetString() ?? "";
+        return new DebugVariable(name, item[1].GetString() ?? "", item[2].GetString() ?? "",
+            Expression: item.GetArrayLength() > 4 ? item[4].GetString() : name,
+            Expandable: item.GetArrayLength() > 3 && item[3].ValueKind == JsonValueKind.True);
+    }
+
+    private async Task<JsonElement?> AskAsync(string expression, DebugFrame frame, bool children)
+    {
+        if (!IsStopped || ended || writer is null)
+            return null;
+        var id = ++nextAsked;
+        var answer = new TaskCompletionSource<JsonElement>();
+        asked[id] = answer;
+        Send(new { cmd = "eval", id, frame = frame.Id, expr = expression, children });
+        // No answer when the program goes on or ends meanwhile.
+        return await Task.WhenAny(answer.Task, Task.Delay(10000)) == answer.Task ? await answer.Task : null;
+    }
+
+    public async Task<IReadOnlyList<DebugVariable>> ChildrenAsync(DebugVariable variable, DebugFrame frame)
+    {
+        if (variable.Expression is not { } expression || await AskAsync(expression, frame, children: true) is not { } reply ||
+            !reply.TryGetProperty("items", out var items))
+            return [];
+        return [.. items.EnumerateArray().Select(VariableOf)];
+    }
+
+    public async Task<DebugVariable> EvaluateAsync(string expression, DebugFrame frame)
+    {
+        if (await AskAsync(expression, frame, children: false) is not { } reply)
+            return new DebugVariable(expression, "", "");
+        if (reply.TryGetProperty("error", out var error))
+            return new DebugVariable(expression, $"<{error.GetString()}>", "");
+        return new DebugVariable(expression, reply.GetProperty("value").GetString() ?? "", reply.GetProperty("type").GetString() ?? "",
+            Expression: expression, Expandable: reply.GetProperty("members").ValueKind == JsonValueKind.True);
     }
 
     private void BreakpointsChanged(string file) => SendBreakpoints(file, Breakpoints.Of(file));
@@ -192,6 +244,44 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
             return text if len(text) <= 300 else text[:300] + "..."
 
 
+        def has_members(value):
+            try:
+                if isinstance(value, (str, bytes, bytearray, int, float, complex, type(None))):
+                    return False
+                if isinstance(value, (list, tuple, dict, set, frozenset)):
+                    return len(value) > 0
+                return bool(getattr(value, "__dict__", None)) or bool(getattr(type(value), "__slots__", None))
+            except BaseException:
+                return False
+
+
+        # What is shown below a value: [name, the value, the expression that is it].
+        def members_of(value, expression):
+            found = []
+            if isinstance(value, dict):
+                for key, item in list(value.items())[:300]:
+                    found.append(["[%s]" % text_of(key), item, "(%s)[%r]" % (expression, key)])
+            elif isinstance(value, (list, tuple)):
+                for index, item in enumerate(value[:300]):
+                    found.append(["[%d]" % index, item, "(%s)[%d]" % (expression, index)])
+            elif isinstance(value, (set, frozenset)):
+                for index, item in enumerate(list(value)[:300]):
+                    found.append(["[%d]" % index, item, "list(%s)[%d]" % (expression, index)])
+            else:
+                names = list(getattr(value, "__dict__", None) or {})
+                slots = getattr(type(value), "__slots__", None) or []
+                names += [slots] if isinstance(slots, str) else list(slots)
+                for name in names[:300]:
+                    name = str(name)
+                    if name.startswith("__") and name.endswith("__"):
+                        continue
+                    try:
+                        found.append([name, getattr(value, name), "(%s).%s" % (expression, name)])
+                    except BaseException:
+                        pass
+            return found
+
+
         def describe(frame, line):
             names = []
             try:
@@ -202,7 +292,7 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
                 name = str(name)
                 if name.startswith("__") and name.endswith("__"):
                     continue
-                names.append([name, text_of(value), type(value).__name__])
+                names.append([name, text_of(value), type(value).__name__, has_members(value)])
             file = frame.f_code.co_filename
             if not file.startswith("<"):
                 file = os.path.abspath(file)
@@ -219,6 +309,25 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
                 self.pausing = False
                 self.thread = threading.main_thread().ident
                 self.lock = threading.Lock()
+                # The frames of the stop that was reported last, innermost first.
+                self.frames = []
+
+            # A question about a value while the program is stopped: an expression in a frame,
+            # for its value or for what is below it.
+            def evaluate(self, message):
+                reply = {"event": "value", "id": message.get("id")}
+                try:
+                    frame = self.frames[int(message.get("frame") or 0)]
+                    expression = message.get("expr") or ""
+                    value = eval(expression, frame.f_globals, frame.f_locals)
+                    if message.get("children"):
+                        reply["items"] = [[name, text_of(item), type(item).__name__, has_members(item), path]
+                                          for name, item, path in members_of(value, expression)]
+                    else:
+                        reply.update(value=text_of(value), type=type(value).__name__, members=has_members(value))
+                except BaseException as error:
+                    reply["error"] = "%s: %s" % (type(error).__name__, error)
+                self.send(reply)
 
             def send(self, message):
                 data = (json.dumps(message) + "\n").encode("utf-8")
@@ -271,15 +380,21 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
                     outer.f_trace = self.trace_dispatch
                     outer = outer.f_back
                 stack = []
+                self.frames = []
                 outer = frame
                 while outer is not None and outer is not self.botframe:
                     stack.append(describe(outer, outer.f_lineno))
+                    self.frames.append(outer)
                     outer = outer.f_back
                 reason = "pause" if self.pausing else "break"
                 self.pausing = False
                 self.send({"event": "stopped", "reason": reason, "stack": stack})
                 while True:
-                    command = self.commands.get().get("cmd")
+                    message = self.commands.get()
+                    command = message.get("cmd")
+                    if command == "eval":
+                        self.evaluate(message)
+                        continue
                     if command == "continue":
                         self.resume()
                     elif command == "step":
@@ -326,14 +441,20 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
                 traceback.print_exception(kind, value, trace)
                 sys.stderr.flush()
                 stack = []
+                debugger.frames = []
                 while trace is not None:
                     stack.insert(0, describe(trace.tb_frame, trace.tb_lineno))
+                    debugger.frames.insert(0, trace.tb_frame)
                     trace = trace.tb_next
                 if stack:
                     error = "".join(traceback.format_exception_only(kind, value)).strip()
                     debugger.send({"event": "stopped", "reason": "exception", "error": error, "stack": stack})
                     # The program is over; this only keeps its last state to look at.
-                    debugger.commands.get()
+                    while True:
+                        message = debugger.commands.get()
+                        if message.get("cmd") != "eval":
+                            break
+                        debugger.evaluate(message)
                 sys.exit(1)
 
 

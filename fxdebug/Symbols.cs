@@ -322,6 +322,106 @@ namespace FxDebug
             }
         }
 
+        // The fields each object of the type has, by token: not the static ones. What the compiler
+        // keeps a property in, <Name>k__BackingField, goes by the name of the property.
+        public List<KeyValuePair<uint, string>> InstanceFields(uint typeToken)
+        {
+            var result = new List<KeyValuePair<uint, string>>();
+            if (metadata == null)
+                return result;
+            try
+            {
+                var type = metadata.GetTypeDefinition((TypeDefinitionHandle)MetadataTokens.Handle((int)typeToken));
+                foreach (var handle in type.GetFields())
+                {
+                    var field = metadata.GetFieldDefinition(handle);
+                    if ((field.Attributes & FieldAttributes.Static) != 0)
+                        continue;
+                    var name = metadata.GetString(field.Name);
+                    if (name.StartsWith("<", StringComparison.Ordinal) && name.EndsWith(">k__BackingField", StringComparison.Ordinal))
+                        name = name.Substring(1, name.Length - 17);
+                    result.Add(new KeyValuePair<uint, string>((uint)MetadataTokens.GetToken(handle), name));
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return result;
+        }
+
+        // The full name of the class the type derives from; its token too when it is in this
+        // module, else 0. null when there is none or it cannot be told.
+        public string BaseOf(uint typeToken, out uint baseToken)
+        {
+            baseToken = 0;
+            if (metadata == null)
+                return null;
+            try
+            {
+                var parent = metadata.GetTypeDefinition((TypeDefinitionHandle)MetadataTokens.Handle((int)typeToken)).BaseType;
+                if (parent.IsNil)
+                    return null;
+                // Of List<int> the class is List`1, whose fields are what is looked for.
+                if (parent.Kind == HandleKind.TypeSpecification)
+                {
+                    var reader = metadata.GetBlobReader(metadata.GetTypeSpecification((TypeSpecificationHandle)parent).Signature);
+                    if (reader.ReadSignatureTypeCode() != SignatureTypeCode.GenericTypeInstance)
+                        return null;
+                    reader.ReadSignatureTypeCode();
+                    parent = reader.ReadTypeHandle();
+                }
+                if (parent.Kind == HandleKind.TypeDefinition)
+                {
+                    baseToken = (uint)MetadataTokens.GetToken(parent);
+                    return TypeName((TypeDefinitionHandle)parent);
+                }
+                if (parent.Kind != HandleKind.TypeReference)
+                    return null;
+                var reference = metadata.GetTypeReference((TypeReferenceHandle)parent);
+                var name = metadata.GetString(reference.Name);
+                if (reference.ResolutionScope.Kind == HandleKind.TypeReference)
+                {
+                    var outer = metadata.GetTypeReference((TypeReferenceHandle)reference.ResolutionScope);
+                    var outerSpace = metadata.GetString(outer.Namespace);
+                    return (outerSpace.Length > 0 ? outerSpace + "." : "") + metadata.GetString(outer.Name) + "." + name;
+                }
+                var space = metadata.GetString(reference.Namespace);
+                return space.Length > 0 ? space + "." + name : name;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private Dictionary<string, uint> typesByName;
+
+        // The token of a type of this module by its full name.
+        public bool FindType(string typeName, out uint typeToken)
+        {
+            typeToken = 0;
+            if (metadata == null)
+                return false;
+            lock (points)
+            {
+                if (typesByName == null)
+                {
+                    typesByName = new Dictionary<string, uint>();
+                    foreach (var handle in metadata.TypeDefinitions)
+                    {
+                        try
+                        {
+                            typesByName[TypeName(handle)] = (uint)MetadataTokens.GetToken(handle);
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+                }
+                return typesByName.TryGetValue(typeName, out typeToken);
+            }
+        }
+
         // The token of a type by its full name, and of a field of it: for the message of an exception.
         public bool FindField(string typeName, string fieldName, out uint typeToken, out uint fieldToken)
         {

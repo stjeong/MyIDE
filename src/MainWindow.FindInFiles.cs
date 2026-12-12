@@ -444,10 +444,28 @@ public partial class MainWindow
         var results = FindResultsTab.IsChecked == true;
         var debug = DebugTab.IsChecked == true;
         var errors = ErrorListTab.IsChecked == true;
+        var breakpoints = BreakpointsTab.IsChecked == true;
+        BreakpointsPane.Visibility = breakpoints ? Visibility.Visible : Visibility.Collapsed;
         FindResultsPane.Visibility = results ? Visibility.Visible : Visibility.Collapsed;
         DebugPane.Visibility = debug ? Visibility.Visible : Visibility.Collapsed;
         ErrorListPane.Visibility = errors ? Visibility.Visible : Visibility.Collapsed;
-        BuildOutput.Visibility = results || debug || errors ? Visibility.Collapsed : Visibility.Visible;
+        BuildOutput.Visibility = results || debug || errors || breakpoints ? Visibility.Collapsed : Visibility.Visible;
+        // What Clear empties: the build output and the find results.
+        ClearBottomButton.Visibility = debug || errors || breakpoints ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    // Clear of the bottom pane: empties the output of the tab that is shown.
+    private void ClearBottomPane(object sender, RoutedEventArgs e)
+    {
+        if (FindResultsTab.IsChecked == true)
+        {
+            FindResults.ItemsSource = null;
+            FindResultsSummary.Text = "";
+        }
+        else if (BuildOutputTab.IsChecked == true)
+        {
+            BuildOutput.Clear();
+        }
     }
 
     private void CloseFindWindow()

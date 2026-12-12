@@ -49,12 +49,16 @@ public partial class MainWindow
 
                 for (var index = 0; index < nodes.Count; index++)
                     nodes[index].SetGitState(states[index]);
+                if (filterChanged)
+                    ApplyExplorerSearch(force: false);
                 SyncExplorerSearchStates();
                 if (workspaceRoot == root)
                     ShowGitChanges(changes);
 
                 void Collect(ExplorerNode node)
                 {
+                    if (node.IsExternal)
+                        return;
                     if (!node.IsFolder && node.PathHint is not null && node.Icon != "!")
                         nodes.Add(node);
                     foreach (var child in node.Children)
@@ -82,7 +86,17 @@ public partial class MainWindow
             : $"{changes.Branch} · {changes.Root}";
         GitChange[] all = changes is null ? [] : [.. changes.Staged, .. changes.Files];
         // The list is a tree written out row by row: directories and, indented below them, their files.
-        object[] rows = changes is null ? [] : [.. TreeRows(changes.Staged), .. TreeRows(changes.Files)];
+        // In a Go project the test files can be left out of what is not staged.
+        var hide = hideGoTests && IsGoProject;
+        GitChange[] shown = changes is null ? [] : [.. changes.Files.Where(file => !hide || !IsGoTest(file))];
+        var modified = TreeRows([.. shown.Where(file => !file.Untracked)]);
+        // The heading with the check box stays although it has nothing left below it.
+        if (changes is not null && hide && changes.Files.Count - shown.Length is > 0 and var hidden &&
+            !shown.Any(file => !file.Untracked))
+            modified = [new GitNote($"숨긴 _test 파일 {hidden}개", "Changes (0)")];
+        // Below the changes, the files that are new: "Unversioned".
+        object[] rows = changes is null ? [] :
+            [.. Fold([.. TreeRows(changes.Staged), .. modified, .. TreeRows([.. shown.Where(file => file.Untracked)])])];
         GitChangesHeader.Visibility = all.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var selected = GitChangesList.SelectedItem as GitChange;
         var view = new ListCollectionView(rows);
@@ -91,6 +105,97 @@ public partial class MainWindow
         GitChangesList.SelectedItem = all.FirstOrDefault(file =>
             file.FullPath == selected?.FullPath && file.Staged == selected.Staged);
         UpdateCommitButton();
+    }
+
+    // What is folded in the tree of changes: a section by its name, a directory by section and path.
+    private readonly HashSet<string> gitFolded = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string SectionOf(string group) => group.LastIndexOf(" (", StringComparison.Ordinal) is > 0 and var end ? group[..end] : group;
+
+    // Leaves out the rows below a folded directory, and all rows of a folded section but one.
+    private IEnumerable<object> Fold(IReadOnlyList<object> rows)
+    {
+        var sections = new HashSet<string>();
+        string? below = null;
+        var belowDepth = 0;
+        foreach (var row in rows)
+        {
+            var (group, depth) = row switch
+            {
+                GitChange file => (file.Group, file.Depth + 1), GitFolder folder => (folder.Group, folder.Depth),
+                GitNote note => (note.Group, 0), _ => ("", 0)
+            };
+            var section = SectionOf(group);
+            if (gitFolded.Contains(section))
+            {
+                if (sections.Add(group))
+                    yield return new GitFolded(group);
+                continue;
+            }
+            if (below == group && depth > belowDepth)
+                continue;
+            below = null;
+            if (row is GitFolder directory && gitFolded.Contains(section + "|" + directory.Path))
+            {
+                (below, belowDepth) = (group, depth);
+                yield return directory with { Folded = true };
+            }
+            else
+                yield return row;
+        }
+    }
+
+    private void ToggleGitFolded(string key)
+    {
+        if (!gitFolded.Remove(key))
+            gitFolded.Add(key);
+        ShowGitChanges(gitChanges);
+    }
+
+    private void ToggleGitFolder(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: GitFolder folder })
+        {
+            e.Handled = true;
+            ToggleGitFolded(folder.Section + "|" + folder.Path);
+        }
+    }
+
+    private void ToggleGitSection(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: CollectionViewGroup { Name: string group } })
+        {
+            e.Handled = true;
+            ToggleGitFolded(SectionOf(group));
+        }
+    }
+
+    private void ConfigureGitSectionArrow(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBlock { DataContext: CollectionViewGroup { Name: string group } } arrow)
+            arrow.Text = gitFolded.Contains(SectionOf(group)) ? "▸" : "▾";
+    }
+
+    private bool hideGoTests;
+
+    private bool IsGoProject => folderProject is { Type: FolderProjectType.Go };
+
+    // foo_test.go, and any other file whose name ends with _test before the extension.
+    private static bool IsGoTest(GitChange change) =>
+        Path.GetFileNameWithoutExtension(change.FullPath).EndsWith("_test", StringComparison.OrdinalIgnoreCase);
+
+    private void ConfigureHideGoTests(object sender, RoutedEventArgs e)
+    {
+        var box = (CheckBox)sender;
+        var name = (box.DataContext as CollectionViewGroup)?.Name as string ?? "";
+        box.Visibility = IsGoProject && name.StartsWith("Changes (", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
+        box.IsChecked = hideGoTests;
+    }
+
+    private void ToggleHideGoTests(object sender, RoutedEventArgs e)
+    {
+        hideGoTests = ((CheckBox)sender).IsChecked == true;
+        ShowGitChanges(gitChanges);
     }
 
     private sealed class FolderNode
@@ -297,6 +402,9 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
+        // The list is made anew whenever the changes are read again, also while the menu is open,
+        // and its row is gone then: the menu keeps the file it was opened on itself.
+        row.ContextMenu.Tag = change;
 
         foreach (var item in row.ContextMenu.Items.OfType<MenuItem>())
         {
@@ -313,9 +421,18 @@ public partial class MainWindow
         }
     }
 
+    private void RememberGitFolder(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: GitFolder folder, ContextMenu: { } menu })
+            menu.Tag = folder;
+    }
+
     private void IgnoreGitFolder(object sender, RoutedEventArgs e)
     {
-        if (((MenuItem)sender).DataContext is GitFolder folder && gitChanges is { } changes && !gitBusy)
+        // The folder is kept by the menu: its row may be gone by now.
+        var item = (MenuItem)sender;
+        if ((item.DataContext as GitFolder ?? (item.Parent as ContextMenu)?.Tag as GitFolder) is { } folder &&
+            gitChanges is { } changes && !gitBusy)
             AddToGitIgnore(changes.Root, folder.Path, isDirectory: true, tracked: false);
     }
 
@@ -339,8 +456,18 @@ public partial class MainWindow
     private async void RunGitChangeAction(object sender, RoutedEventArgs e)
     {
         var item = (MenuItem)sender;
-        if (item.DataContext is not GitChange change || gitChanges is not { } changes)
+        if (gitChanges is not { } changes)
             return;
+        // The file the menu was opened on, as the list has it now.
+        var asked = item.DataContext as GitChange ?? (item.Parent as ContextMenu)?.Tag as GitChange;
+        var change = asked is null ? null : changes.Staged.Concat(changes.Files).FirstOrDefault(other =>
+            other.Staged == asked.Staged && StringComparer.OrdinalIgnoreCase.Equals(other.FullPath, asked.FullPath));
+        if (change is null)
+        {
+            if (asked is not null)
+                Status.Text = $"{asked.Name} · 변경 목록에 더 이상 없습니다.";
+            return;
+        }
 
         var action = (string)item.Tag;
         // With several files selected the menu of one of them is for all of them that the action
@@ -633,6 +760,10 @@ public partial class MainWindow
                 _ = new PythonEditorSupport(editor, path);
             else if (GoEditorSupport.Handles(path))
                 _ = new GoEditorSupport(editor, path);
+            else if (CppEditorSupport.Handles(path))
+                _ = new CppEditorSupport(editor, path);
+            else
+                SimpleSyntax.Attach(editor, path);
             var caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
             var (pickerBar, picker) = CreateProjectPicker();
             var document = new EditorTab(path, editor, shared?.Encoding ?? file.Encoding, caption,
@@ -705,6 +836,10 @@ public partial class MainWindow
             _ = new PythonEditorSupport(editor, path, completion: false);
         else if (GoEditorSupport.Handles(path))
             _ = new GoEditorSupport(editor, path, completion: false);
+        else if (CppEditorSupport.Handles(path))
+            _ = new CppEditorSupport(editor, path, completion: false);
+        else
+            SimpleSyntax.Attach(editor, path);
         return editor;
     }
 
@@ -765,6 +900,13 @@ public partial class MainWindow
 
     private async void OpenGitChange(object sender, MouseButtonEventArgs e)
     {
+        // A double click on a directory folds it and unfolds it.
+        if (GitChangesList.SelectedItem is GitFolder folder && e.OriginalSource is FrameworkElement { DataContext: GitFolder })
+        {
+            e.Handled = true;
+            ToggleGitFolded(folder.Section + "|" + folder.Path);
+            return;
+        }
         if (GitChangesList.SelectedItem is not GitChange change)
             return;
 

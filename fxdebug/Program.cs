@@ -13,7 +13,8 @@ namespace FxDebug
     // FxDebug --server=PORT: waits for MyIDE on the port and speaks the Debug Adapter Protocol with
     // it, the part of it MyIDE uses, about one .NET Framework program run under the Engine.
     // With --mono the program is one on the Mono runtime, as on an Android device, that waits for a
-    // debugger on the port the launch request names as its program.
+    // debugger on the port the launch request names as its program. With --native it is a native
+    // program, as a C++ project makes, run under the debugger engine of Windows.
     internal static class Program
     {
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
@@ -32,7 +33,7 @@ namespace FxDebug
                 if (argument.StartsWith("--server=", StringComparison.Ordinal))
                     port = int.Parse(argument.Substring(9));
             }
-            Engine = args.Contains("--mono") ? (IDebugEngine)new MonoEngine() : new Engine();
+            Engine = args.Contains("--mono") ? new MonoEngine() : args.Contains("--native") ? (IDebugEngine)new NativeEngine() : new Engine();
             var listener = new TcpListener(IPAddress.Loopback, port);
             listener.Start();
             using (var client = listener.AcceptTcpClient())
@@ -231,13 +232,25 @@ namespace FxDebug
                 case "variables":
                     Respond(request, new Dictionary<string, object>
                     {
-                        ["variables"] = Engine.VariablesOf(Number(arguments, "variablesReference")).Select(variable =>
+                        // A number from the first reference on is a value that has members, below it a frame.
+                        ["variables"] = (Number(arguments, "variablesReference") is var asked && asked >= Watched.FirstReference
+                                ? Engine.ChildrenOf(asked) : Engine.VariablesOf(asked)).Select(variable =>
                             new Dictionary<string, object>
                             {
-                                ["name"] = variable.Name, ["value"] = variable.Value, ["type"] = variable.Type, ["variablesReference"] = 0
+                                ["name"] = variable.Name, ["value"] = variable.Value, ["type"] = variable.Type,
+                                ["variablesReference"] = variable.Reference
                             }).ToArray()
                     });
                     break;
+                case "evaluate":
+                {
+                    var seen = Engine.Evaluate(Number(arguments, "frameId"), Text(arguments, "expression"));
+                    Respond(request, new Dictionary<string, object>
+                    {
+                        ["result"] = seen.Value, ["type"] = seen.Type, ["variablesReference"] = seen.Reference
+                    });
+                    break;
+                }
                 case "continue":
                     Respond(request, new Dictionary<string, object> { ["allThreadsContinued"] = true });
                     Engine.Continue();

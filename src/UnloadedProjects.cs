@@ -42,6 +42,7 @@ internal static class UnloadedProjects
             try { all = ReadFile(path); }
             catch (JsonException) { all = new(StringComparer.OrdinalIgnoreCase); }
             all[Path.GetFileName(solutionPath)] = projects.Select(id => id.ToString("D")).Order().ToArray();
+            all[NativeKey(solutionPath)] = [];
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(temporary, JsonSerializer.Serialize(all, Json));
             File.Move(temporary, path, overwrite: true);
@@ -53,6 +54,22 @@ internal static class UnloadedProjects
             try { File.Delete(temporary); }
             catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
             return false;
+        }
+    }
+
+    private static string NativeKey(string solutionPath) => Path.GetFileName(solutionPath) + "|native";
+
+    // Whether what is saved for the solution was saved when its C++ projects were part of the tree.
+    // Before that they were not, so what Visual Studio has unloaded of them was never taken over.
+    public static bool KnowsNative(string solutionPath)
+    {
+        try
+        {
+            return ReadFile(SettingsPath(solutionPath)).ContainsKey(NativeKey(solutionPath));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return true;
         }
     }
 

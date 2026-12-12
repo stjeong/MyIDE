@@ -30,6 +30,8 @@ internal sealed class DiffView : UserControl, IToolTabView
         public LineKind[] Kinds = [];
         public int[] Gaps = [];
         public string?[] Pairs = [];
+        // Room above a line, in pixels, beyond its empty rows: for a count of references.
+        public double[] Extra = [];
         public List<DocumentLine> Tall = [];
     }
 
@@ -84,9 +86,11 @@ internal sealed class DiffView : UserControl, IToolTabView
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ChangeMap.Thickness) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        // The left pane with its strip, the bar that moves the border between the sides, the right
+        // pane, its strip.
+        grid.ColumnDefinitions.Add(new ColumnDefinition { MinWidth = 80 });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { MinWidth = 80 });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ChangeMap.Thickness) });
         Place(summary, 0, 0, 4);
         Place(Label(leftLabel), 1, 0);
@@ -102,11 +106,29 @@ internal sealed class DiffView : UserControl, IToolTabView
         if (rightTools is not null)
             rightHeader.Children.Add(rightTools);
         Place(rightHeader, 1, 2);
-        Place(leftEditor, 2, 0);
+        var leftSide = new Grid();
+        leftSide.ColumnDefinitions.Add(new ColumnDefinition());
+        leftSide.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ChangeMap.Thickness) });
+        leftSide.Children.Add(leftEditor);
+        Place(leftSide, 2, 0);
+        var splitter = new GridSplitter
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+            ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+            Cursor = Cursors.SizeWE, Focusable = false, ToolTip = "끌어서 좌우 크기 조절 · 두 번 눌러 반반으로"
+        };
+        splitter.SetResourceReference(BackgroundProperty, "Brush373F50");
+        System.Windows.Automation.AutomationProperties.SetName(splitter, "Diff 좌우 크기 조절");
+        // Back to two halves.
+        splitter.MouseDoubleClick += (_, _) =>
+            grid.ColumnDefinitions[0].Width = grid.ColumnDefinitions[2].Width = new GridLength(1, GridUnitType.Star);
+        Grid.SetRowSpan(splitter, 2);
+        Place(splitter, 1, 1);
         // Beside each pane a strip shows where in the whole file its changes are.
         leftMap = new ChangeMap(left, right.Editor, isLeft: true);
         rightMap = new ChangeMap(right, right.Editor, isLeft: false);
-        Place(leftMap, 2, 1);
+        Grid.SetColumn(leftMap, 1);
+        leftSide.Children.Add(leftMap);
         Place(rightEditor, 2, 2);
         Place(rightMap, 2, 3);
         rightEditor.TextArea.TextView.ScrollOffsetChanged += (_, _) => RedrawMaps();
@@ -197,6 +219,55 @@ internal sealed class DiffView : UserControl, IToolTabView
             Refresh();
     }
 
+    private Func<IReadOnlyList<int>>? lensLines;
+    private Func<double>? lensHeight;
+
+    // The right pane shows "N references" above some lines: lines tells which now, height how much
+    // room each needs. The same room is made on the left beside it, so the rows stay level.
+    public void AttachLens(Func<IReadOnlyList<int>> lines, Func<double> height)
+    {
+        lensLines = lines;
+        lensHeight = height;
+        LensChanged();
+    }
+
+    public void LensChanged()
+    {
+        ApplyLens();
+        left.Editor.TextArea.TextView.Redraw();
+        right.Editor.TextArea.TextView.Redraw();
+        if (IsLoaded)
+            MeasureGaps();
+    }
+
+    private void ApplyLens()
+    {
+        left.Extra = new double[left.Kinds.Length];
+        right.Extra = new double[right.Kinds.Length];
+        if (lensLines is null || lensHeight is null)
+            return;
+        var height = lensHeight();
+        // The row each left line is on: the lines and empty rows before it.
+        var rows = new int[left.Gaps.Length];
+        for (int index = 0, row = 0; index < rows.Length; index++, row++)
+        {
+            row += left.Gaps[index];
+            rows[index] = row;
+        }
+        var lines = lensLines().Where(line => line >= 1 && line <= right.Extra.Length).ToHashSet();
+        for (int index = 0, row = 0; index < right.Extra.Length; index++, row++)
+        {
+            row += right.Gaps[index];
+            if (!lines.Contains(index + 1))
+                continue;
+            right.Extra[index] = height;
+            // Beside it, or else the next line below on the left.
+            var beside = Array.FindIndex(rows, other => other >= row);
+            if (beside >= 0)
+                left.Extra[beside] = height;
+        }
+    }
+
     private void Refresh()
     {
         timer.Stop();
@@ -251,6 +322,7 @@ internal sealed class DiffView : UserControl, IToolTabView
         addedCount.Text = $"+{added}";
         current = -1;
         position.Text = "";
+        ApplyLens();
 
         static string[] Lines(TextDocument document) =>
             document.Lines.Select(line => document.GetText(line)).ToArray();
@@ -283,7 +355,7 @@ internal sealed class DiffView : UserControl, IToolTabView
             if (view.Document is not { } document)
                 continue;
             var tall = Enumerable.Range(0, Math.Min(pane.Gaps.Length, document.LineCount))
-                .Where(index => pane.Gaps[index] > 0)
+                .Where(index => pane.Gaps[index] > 0 || index < pane.Extra.Length && pane.Extra[index] > 0)
                 .Select(index => document.GetLineByNumber(index + 1)).ToList();
             // Lines remembered from last time may be gone, or belong to a document the pane no longer
             // shows, as after the editor has been given the document of another tab.
@@ -464,13 +536,14 @@ internal sealed class DiffView : UserControl, IToolTabView
         public override int GetFirstInterestedOffset(int startOffset)
         {
             var line = CurrentContext.VisualLine.FirstDocumentLine;
-            return startOffset == line.Offset && Gap(line) > 0 ? startOffset : -1;
+            return startOffset == line.Offset && (Gap(line) > 0 || Extra(line) > 0) ? startOffset : -1;
         }
 
         public override VisualLineElement ConstructElement(int offset)
         {
             var view = CurrentContext.TextView;
-            var height = Gap(CurrentContext.VisualLine.FirstDocumentLine) * view.DefaultLineHeight + view.DefaultBaseline;
+            var line = CurrentContext.VisualLine.FirstDocumentLine;
+            var height = Gap(line) * view.DefaultLineHeight + Extra(line) + view.DefaultBaseline;
             var spacer = new Border { Width = 0, Height = height };
             TextBlock.SetBaselineOffset(spacer, height);
             return new GapElement(spacer);
@@ -478,6 +551,9 @@ internal sealed class DiffView : UserControl, IToolTabView
 
         private int Gap(DocumentLine line) =>
             line.LineNumber <= pane.Gaps.Length ? pane.Gaps[line.LineNumber - 1] : 0;
+
+        private double Extra(DocumentLine line) =>
+            line.LineNumber <= pane.Extra.Length ? pane.Extra[line.LineNumber - 1] : 0;
     }
 
     private sealed class GapElement(UIElement spacer) : InlineObjectElement(0, spacer)
@@ -506,8 +582,10 @@ internal sealed class DiffView : UserControl, IToolTabView
                 var lineTop = line.VisualTop - view.VerticalOffset;
                 var textTop = line.GetTextLineVisualYPosition(line.TextLines[0], VisualYPosition.TextTop) -
                     view.VerticalOffset;
-                if (pane.Gaps[index] > 0)
-                    drawing.DrawRectangle(Theme.DiffFillerRow, null, new Rect(0, lineTop, view.ActualWidth, textTop - lineTop));
+                // The empty rows; the room of a count, right above the text, is left as it is.
+                var room = index < pane.Extra.Length ? pane.Extra[index] : 0;
+                if (pane.Gaps[index] > 0 && textTop - lineTop - room > 0)
+                    drawing.DrawRectangle(Theme.DiffFillerRow, null, new Rect(0, lineTop, view.ActualWidth, textTop - lineTop - room));
                 if (pane.Kinds[index] == LineKind.Same)
                     continue;
 

@@ -66,6 +66,7 @@
                     <MenuItem Header="Error List" Tag="Errors" Click="ShowToolWindow"/>
                     <MenuItem Header="찾기 결과" Tag="Find" Click="ShowToolWindow"/>
                     <MenuItem Header="디버그" Tag="Debug" Click="ShowToolWindow"/>
+                    <MenuItem Header="Breakpoints" Tag="Breakpoints" InputGestureText="Ctrl+Alt+B" Click="ShowToolWindow"/>
                 </MenuItem>
                 <Separator/>
                 <MenuItem x:Name="DarkThemeMenu" Header="다크 테마" IsCheckable="True" Click="ToggleDarkTheme"/>
@@ -102,6 +103,9 @@
                         AutomationProperties.Name="Edit Configuration">
                     <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
                 </Button>
+                <ComboBox x:Name="StartupPicker" MinWidth="160" DisplayMemberPath="Name" Visibility="Collapsed"
+                          SelectionChanged="StartupPicked" AutomationProperties.Name="Startup Project"
+                          ToolTip="실행할 프로젝트 (Startup Project)"/>
                 <Button Command="{x:Static local:MainWindow.RunCommand}" Padding="6,4" Margin="6,0,0,0" ToolTip="Run (Ctrl+F5)"
                         AutomationProperties.Name="Run">
                     <Path Data="M0,0 L9,5.5 0,11 Z" Fill="#5FB865" VerticalAlignment="Center"/>
@@ -151,6 +155,9 @@
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Content="×" Click="HideBuildOutput" Padding="6,0"
                                 VerticalAlignment="Center" AutomationProperties.Name="아래 창 닫기"/>
+                        <Button x:Name="ClearBottomButton" DockPanel.Dock="Right" Content="Clear" Click="ClearBottomPane" Padding="8,0"
+                                Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="이 창의 내용 지우기"
+                                AutomationProperties.Name="Clear"/>
                         <StackPanel Orientation="Horizontal">
                             <RadioButton x:Name="BuildOutputTab" Content="빌드 출력" GroupName="BottomPane" IsChecked="True"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
@@ -159,6 +166,8 @@
                             <RadioButton x:Name="FindResultsTab" Content="찾기 결과" GroupName="BottomPane"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
                             <RadioButton x:Name="DebugTab" Content="디버그" GroupName="BottomPane"
+                                         Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
+                            <RadioButton x:Name="BreakpointsTab" Content="Breakpoints" GroupName="BottomPane"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
                         </StackPanel>
                     </DockPanel>
@@ -258,10 +267,64 @@
                         <TextBlock x:Name="DebugMessage" DockPanel.Dock="Top" Margin="10,5,10,4" Visibility="Collapsed"
                                    Foreground="{DynamicResource BrushF0606A}" TextWrapping="Wrap"/>
                         <Grid>
+                            <Grid.Resources>
+                                <BooleanToVisibilityConverter x:Key="ShownWhen"/>
+                                <!-- A row of a tree of variables: "+" opens what is in the value, "−" closes it. -->
+                                <Style x:Key="DebugTreeItem" TargetType="TreeViewItem">
+                                    <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="TreeViewItem">
+                                                <StackPanel>
+                                                    <DockPanel x:Name="Row" Background="Transparent">
+                                                        <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="18" Focusable="False" ClickMode="Press"
+                                                                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                                                      AutomationProperties.Name="Expand">
+                                                            <ToggleButton.Template>
+                                                                <ControlTemplate TargetType="ToggleButton">
+                                                                    <Border Background="Transparent">
+                                                                        <Border Width="11" Height="11" BorderThickness="1" BorderBrush="{DynamicResource BrushB8C0CF}"
+                                                                                HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                                            <Grid>
+                                                                                <Rectangle Width="5" Height="1" Fill="{DynamicResource BrushEDF0F6}"/>
+                                                                                <Rectangle x:Name="Upright" Width="1" Height="5" Fill="{DynamicResource BrushEDF0F6}"/>
+                                                                            </Grid>
+                                                                        </Border>
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsChecked" Value="True">
+                                                                            <Setter TargetName="Upright" Property="Visibility" Value="Collapsed"/>
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </ToggleButton.Template>
+                                                        </ToggleButton>
+                                                        <ContentPresenter ContentSource="Header"/>
+                                                    </DockPanel>
+                                                    <ItemsPresenter x:Name="Items" Margin="16,0,0,0" Visibility="Collapsed"/>
+                                                </StackPanel>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsExpanded" Value="True">
+                                                        <Setter TargetName="Items" Property="Visibility" Value="Visible"/>
+                                                    </Trigger>
+                                                    <Trigger Property="HasItems" Value="False">
+                                                        <Setter TargetName="Expander" Property="Visibility" Value="Hidden"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="Row" Property="Background" Value="{DynamicResource Brush30394A}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </Grid.Resources>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="2*" MinWidth="80"/>
                                 <ColumnDefinition Width="5"/>
                                 <ColumnDefinition Width="3*" MinWidth="80"/>
+                                <ColumnDefinition Width="5"/>
+                                <ColumnDefinition Width="2*" MinWidth="80"/>
                             </Grid.ColumnDefinitions>
                             <DockPanel>
                                 <TextBlock DockPanel.Dock="Top" Text="Call Stack" Margin="10,5,10,4"
@@ -275,18 +338,77 @@
                             <DockPanel Grid.Column="2">
                                 <TextBlock DockPanel.Dock="Top" Text="Variables" Margin="10,5,10,4"
                                            Foreground="{DynamicResource BrushB8C0CF}"/>
-                                <ListBox x:Name="DebugVariables" Background="Transparent" BorderThickness="0"
-                                         Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Consolas"
-                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                         AutomationProperties.Name="Variables">
-                                    <ListBox.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text=" = "/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
-                                        </DataTemplate>
-                                    </ListBox.ItemTemplate>
-                                </ListBox>
+                                <!-- A class, a struct or an array has a "+" that shows what is in it. -->
+                                <TreeView x:Name="DebugVariables" Background="Transparent" BorderThickness="0"
+                                          Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Consolas"
+                                          ItemContainerStyle="{StaticResource DebugTreeItem}"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          AutomationProperties.Name="Variables">
+                                    <TreeView.ItemTemplate>
+                                        <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                                            <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text="{Binding Separator, Mode=OneWay}"/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
+                                        </HierarchicalDataTemplate>
+                                    </TreeView.ItemTemplate>
+                                </TreeView>
+                            </DockPanel>
+                            <GridSplitter Grid.Column="3" HorizontalAlignment="Stretch" Background="{DynamicResource Brush373F50}"/>
+                            <DockPanel Grid.Column="4">
+                                <TextBlock DockPanel.Dock="Top" Text="Watch" Margin="10,5,10,4"
+                                           Foreground="{DynamicResource BrushB8C0CF}"/>
+                                <TextBox x:Name="WatchBox" DockPanel.Dock="Top" Margin="8,0,8,4" Padding="4,2" FontFamily="Consolas"
+                                         KeyDown="WatchBoxKeyDown" AutomationProperties.Name="Add Watch"
+                                         ToolTip="볼 이름이나 식을 쓰고 Enter (편집 창에서는 Shift+F9)"/>
+                                <TreeView x:Name="DebugWatches" Background="Transparent" BorderThickness="0"
+                                          Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Consolas"
+                                          ItemContainerStyle="{StaticResource DebugTreeItem}" KeyDown="WatchTreeKeyDown"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          AutomationProperties.Name="Watch">
+                                    <TreeView.ItemTemplate>
+                                        <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                                            <DockPanel>
+                                                <Button DockPanel.Dock="Left" Click="DeleteWatch" Padding="3,0" Margin="0,0,6,0"
+                                                        VerticalAlignment="Center" ToolTip="이 Watch 삭제" AutomationProperties.Name="Delete"
+                                                        Visibility="{Binding IsWatch, Converter={StaticResource ShownWhen}}">
+                                                    <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="11"/>
+                                                </Button>
+                                                <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text="{Binding Separator, Mode=OneWay}"/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
+                                            </DockPanel>
+                                        </HierarchicalDataTemplate>
+                                    </TreeView.ItemTemplate>
+                                </TreeView>
                             </DockPanel>
                         </Grid>
+                    </DockPanel>
+                    <DockPanel x:Name="BreakpointsPane" Visibility="Collapsed" Background="{DynamicResource Brush151922}">
+                        <DockPanel DockPanel.Dock="Top" Margin="10,5,10,4">
+                            <Button x:Name="DeleteAllBreakpointsButton" DockPanel.Dock="Right" Content="모두 삭제" Padding="8,0"
+                                    Click="DeleteAllBreakpoints" AutomationProperties.Name="Delete All Breakpoints"/>
+                            <TextBlock x:Name="BreakpointsSummary" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource BrushB8C0CF}" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                        <ListBox x:Name="BreakpointList" Background="Transparent" BorderThickness="0"
+                                 Foreground="{DynamicResource BrushEDF0F6}" HorizontalContentAlignment="Stretch"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 MouseDoubleClick="ActivateBreakpoint" KeyDown="BreakpointListKeyDown"
+                                 AutomationProperties.Name="Breakpoints">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="4,0,0,0" ToolTip="{Binding Path}">
+                                        <Button DockPanel.Dock="Left" Click="DeleteBreakpoint" Padding="4,1" Margin="0,0,8,0"
+                                                VerticalAlignment="Center" ToolTip="이 breakpoint 삭제" AutomationProperties.Name="Delete">
+                                            <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="12"/>
+                                        </Button>
+                                        <TextBlock DockPanel.Dock="Left" Text="●" Foreground="#DB5C5C" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Place}" MinWidth="230" Margin="0,0,12,0"
+                                                   VerticalAlignment="Center"/>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ConditionText}" Margin="12,0,6,0"
+                                                   Foreground="{DynamicResource BrushB8C0CF}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding Text}" FontFamily="Consolas" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{DynamicResource BrushB8C0CF}" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
                     </DockPanel>
                     <DockPanel x:Name="FindResultsPane" Visibility="Collapsed" Background="{DynamicResource Brush151922}">
                         <TextBlock x:Name="FindResultsSummary" DockPanel.Dock="Top" Margin="10,5,10,4"
@@ -358,6 +480,22 @@
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="⋯" Padding="6,0" Click="ShowDockMenu"
                                         ToolTip="도킹 옵션" AutomationProperties.Name="도킹 옵션"/>
+                                <!-- What the tree leaves out: a funnel, lit while a filter is on. -->
+                                <Button x:Name="ExplorerFilterButton" DockPanel.Dock="Right" Padding="6,3" Margin="0,0,4,0"
+                                        Click="ShowExplorerFilterMenu" ToolTip="필터" AutomationProperties.Name="Filter">
+                                    <Path Data="M0,0 L12,0 L7.5,5.5 L7.5,11 L4.5,9 L4.5,5.5 Z" VerticalAlignment="Center"
+                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                    <Button.ContextMenu>
+                                        <ContextMenu x:Name="ExplorerFilterMenu" Placement="Bottom">
+                                            <MenuItem Uid="HideUnloaded" Header="unloaded 프로젝트 제외" IsCheckable="True"
+                                                      StaysOpenOnClick="True" Click="ExplorerFilterChanged"/>
+                                            <MenuItem Uid="ChangedOnly" Header="변경된 파일만 보기" IsCheckable="True"
+                                                      StaysOpenOnClick="True" Click="ExplorerFilterChanged"/>
+                                            <MenuItem Uid="OpenOnly" Header="열린 파일만 보기" IsCheckable="True"
+                                                      StaysOpenOnClick="True" Click="ExplorerFilterChanged"/>
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
                                 <TextBlock x:Name="ExplorerTitle" Text="솔루션 탐색기" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             </DockPanel>
                         </Border>
@@ -437,26 +575,51 @@
                                             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
                                         </DockPanel>
                                     </DataTemplate>
+                                    <DataTemplate DataType="{x:Type local:GitNote}">
+                                        <TextBlock Text="{Binding Text}" Margin="18,0,0,0" FontStyle="Italic"
+                                                   Foreground="{DynamicResource BrushB8C0CF}"/>
+                                    </DataTemplate>
                                     <DataTemplate DataType="{x:Type local:GitFolder}">
                                         <StackPanel Orientation="Horizontal" Margin="{Binding Indent}" ToolTip="{Binding Path}"
-                                                    Background="Transparent">
+                                                    Background="Transparent" ContextMenuOpening="RememberGitFolder">
                                             <StackPanel.ContextMenu>
                                                 <ContextMenu>
                                                     <MenuItem Header="Add to .gitignore" Click="IgnoreGitFolder"/>
                                                 </ContextMenu>
                                             </StackPanel.ContextMenu>
+                                            <TextBlock Text="{Binding Arrow}" Width="14" Cursor="Hand" Background="Transparent"
+                                                       Foreground="{DynamicResource BrushB8C0CF}" MouseLeftButtonDown="ToggleGitFolder"
+                                                       ToolTip="펼치기 / 접기"/>
                                             <Path Data="M0,1 L4,1 L5.5,2.5 L12,2.5 L12,10 L0,10 Z" Fill="{DynamicResource BrushF5CF80}"
                                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
                                             <TextBlock Text="{Binding Name}" Foreground="{DynamicResource BrushB8C0CF}"/>
                                         </StackPanel>
+                                    </DataTemplate>
+                                    <!-- Stands for the rows of a folded section, which keeps its heading by it. -->
+                                    <DataTemplate DataType="{x:Type local:GitFolded}">
+                                        <Border Height="0"/>
                                     </DataTemplate>
                                 </ListBox.Resources>
                                 <ListBox.GroupStyle>
                                     <GroupStyle>
                                         <GroupStyle.HeaderTemplate>
                                             <DataTemplate>
-                                                <TextBlock FontWeight="SemiBold" Margin="0,8,0,4" Foreground="{DynamicResource BrushEDF0F6}"
-                                                           Text="{Binding Name}"/>
+                                                <DockPanel Margin="0,8,0,4">
+                                                    <!-- Only beside "Changes" of a Go project. -->
+                                                    <CheckBox DockPanel.Dock="Right" Content="__test 파일 숨김" Margin="8,0,6,0"
+                                                              VerticalAlignment="Center" Visibility="Collapsed"
+                                                              Foreground="{DynamicResource BrushB8C0CF}"
+                                                              AutomationProperties.AutomationId="HideGoTests"
+                                                              Loaded="ConfigureHideGoTests" Click="ToggleHideGoTests"/>
+                                                    <!-- A click folds the section and unfolds it. -->
+                                                    <StackPanel Orientation="Horizontal" Background="Transparent" Cursor="Hand"
+                                                                MouseLeftButtonDown="ToggleGitSection">
+                                                        <TextBlock Width="14" Foreground="{DynamicResource BrushB8C0CF}"
+                                                                   Loaded="ConfigureGitSectionArrow"/>
+                                                        <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource BrushEDF0F6}"
+                                                                   Text="{Binding Name}"/>
+                                                    </StackPanel>
+                                                </DockPanel>
                                             </DataTemplate>
                                         </GroupStyle.HeaderTemplate>
                                     </GroupStyle>
@@ -485,6 +648,11 @@
                                     <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
                                     <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
                                     <Setter Property="ItemsPanel" Value="{StaticResource ExplorerPanel}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
                                 </Style>
                             </TreeView.ItemContainerStyle>
                             <TreeView.Resources>
@@ -504,16 +672,18 @@
                                                     <MenuItem Uid="GoFile" Header="Go 파일" Click="AddExplorerItem"/>
                                                     <MenuItem Uid="Directory" Header="디렉터리" Click="AddExplorerItem"/>
                                                 </MenuItem>
-                                                <MenuItem Header="Open In File Explorer" Click="OpenExplorerFolder"/>
-                                                <MenuItem Header="Copy Full Path" Click="CopyExplorerPath" Visibility="Collapsed"/>
+                                                <MenuItem Uid="OpenFolder" Header="Open In File Explorer" Click="OpenExplorerFolder"/>
+                                                <MenuItem Uid="CopyPath" Header="Copy Full Path" Click="CopyExplorerPath" Visibility="Collapsed"/>
                                                 <MenuItem Header="Build" CommandParameter="Build" Click="RunBuildAction"/>
                                                 <MenuItem Header="Rebuild" CommandParameter="Rebuild" Click="RunBuildAction"/>
                                                 <MenuItem Header="Clean" CommandParameter="Clean" Click="RunBuildAction"/>
+                                                <MenuItem Header="Restore NuGet Packages" CommandParameter="Restore" Click="RunBuildAction" Visibility="Collapsed"/>
                                                 <MenuItem Header="Publish" CommandParameter="Publish" Click="RunBuildAction"/>
+                                                <MenuItem Uid="Properties" Header="Properties (Alt + Enter)" Click="ShowProjectProperties" Visibility="Collapsed"/>
                                                 <MenuItem Uid="SetStartup" Header="Set as Startup Project" Click="SetStartupProject" Visibility="Collapsed"/>
                                                 <MenuItem Uid="UnloadProject" Header="Unload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
                                                 <MenuItem Uid="ReloadProject" Header="Reload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
-                                                <MenuItem Header="Add" Visibility="Collapsed">
+                                                <MenuItem Uid="AddMenu" Header="Add" Visibility="Collapsed">
                                                     <MenuItem Header="New Project..." IsEnabled="False"/>
                                                     <MenuItem Header="Existing Project..." IsEnabled="False"/>
                                                     <MenuItem Header="New Item..." IsEnabled="False"/>

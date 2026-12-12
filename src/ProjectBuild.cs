@@ -4,10 +4,34 @@ using System.Text;
 
 namespace MyIDE;
 
-internal enum ProjectAction { Build, Rebuild, Clean, Publish }
+// Restore: the NuGet packages of a solution, without building it.
+internal enum ProjectAction { Build, Rebuild, Clean, Publish, Restore }
 
 internal static class ProjectBuild
 {
+    // What a "Developer Command Prompt" of a Visual Studio sets for the tools of that one version.
+    private static readonly string[] DeveloperPrompt =
+    [
+        "VisualStudioVersion", "VSINSTALLDIR", "VCINSTALLDIR", "VCIDEInstallDir", "VCToolsInstallDir", "VCToolsRedistDir",
+        "VCToolsVersion", "DevEnvDir", "Platform", "INCLUDE", "LIB", "LIBPATH", "EXTERNAL_INCLUDE", "WindowsSdkDir",
+        "WindowsSdkBinPath", "WindowsSdkVerBinPath", "WindowsLibPath", "WindowsSDKLibVersion", "WindowsSDKVersion",
+        "UCRTVersion", "UniversalCRTSdkDir", "ExtensionSdkDir", "MSBuildExtensionsPath", "MSBuildSDKsPath", "MSBUILD_EXE_PATH"
+    ];
+
+    // Started from such a prompt, this program has those variables and would hand them on. The
+    // MSBuild of another Visual Studio then looks for its targets under the wrong version: with
+    // VisualStudioVersion=17.0 that of Visual Studio 18 finds no NuGet targets, and a project with
+    // package references is compiled without them (CS0246). So a build tool is started without them.
+    internal static void LeaveDeveloperPrompt(ProcessStartInfo start)
+    {
+        if (!start.Environment.ContainsKey("VSCMD_VER") && !start.Environment.ContainsKey("VisualStudioVersion"))
+            return;
+        foreach (var name in start.Environment.Keys.Where(name => name.StartsWith("VSCMD_", StringComparison.OrdinalIgnoreCase)).ToList())
+            start.Environment.Remove(name);
+        foreach (var name in DeveloperPrompt)
+            start.Environment.Remove(name);
+    }
+
     // Whether a build may hand its work to the MSBuild server of the .NET SDK. Projects built side by
     // side each look for the one server, and those that do not reach it in time warn of it.
     internal static bool UseMsBuildServer { get; set; }
@@ -15,6 +39,8 @@ internal static class ProjectBuild
     internal static async Task<int> RunAsync(ProjectAction action, string projectPath, string solutionPath,
         BuildConfiguration? configuration, Action<string> log, CancellationToken token)
     {
+        if (NativeProject.Is(projectPath))
+            return await RunActionsAsync(action, projectPath, solutionPath, configuration, useMsBuild: true, null, log, token);
         var (runtime, tools) = await SolutionLoader.GetProjectRuntimeAsync(projectPath, solutionPath, configuration, token);
         if (runtime == ProjectRuntime.Unsupported)
             throw new NotSupportedException("이 명령은 .NET Framework, .NET Core 또는 .NET 5 이상을 대상으로 하는 프로젝트에서 사용할 수 있습니다.");
@@ -48,22 +74,32 @@ internal static class ProjectBuild
     {
         // A project for these versions of .NET Framework is built by MSBuild itself, not by the one of the .NET SDK.
         var framework = FrameworkVersion(inputPath);
-        var legacy = framework is "v2.0" or "v3.5" or "v4.0" or "v4.8";
+        // A C++ project, or a solution that has one, is built by the MSBuild of a Visual Studio with
+        // the C++ tools: the one of the .NET SDK does not have them.
+        var isSolution = Path.GetExtension(inputPath).Equals(".sln", StringComparison.OrdinalIgnoreCase);
+        var native = NativeProject.Is(inputPath) || isSolution && NativeProject.SolutionHasNative(inputPath);
+        var legacy = native || framework is "v2.0" or "v3.5" or "v4.0" or "v4.8";
         // Before 4.0 there are no packages to restore, and an old MSBuild does not know the switch.
-        var restores = framework is not ("v2.0" or "v3.5");
+        var restores = framework is not ("v2.0" or "v3.5") && !NativeProject.Is(inputPath);
         var program = legacy ? "msbuild" : "dotnet";
         if (legacy)
             useMsBuild = true;
-        var start = new ProcessStartInfo(legacy ? await FindMsBuildAsync(token) : "dotnet")
+        var msbuild = !legacy ? "dotnet" : native
+            ? await NativeProject.FindMsBuildAsync(NativeProject.Is(inputPath) ? NativeProject.Toolset(inputPath) : null, token)
+            : await FindMsBuildAsync(token);
+        // MSBuild.exe writes in the code page of the console.
+        var encoding = native ? NativeProject.ConsoleEncoding : Encoding.UTF8;
+        var start = new ProcessStartInfo(msbuild)
         {
             WorkingDirectory = Path.GetDirectoryName(inputPath)!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
+            StandardOutputEncoding = encoding,
+            StandardErrorEncoding = encoding
         };
+        LeaveDeveloperPrompt(start);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         if (!UseMsBuildServer)
             start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
@@ -73,6 +109,11 @@ internal static class ProjectBuild
             start.ArgumentList.Add(command);
         start.ArgumentList.Add(inputPath);
         var targetArgument = useMsBuild ? $" -target:{target ?? action.ToString()}" : "";
+        if (native)
+        {
+            start.ArgumentList.Add("-nologo");
+            start.ArgumentList.Add("-m");
+        }
         if (useMsBuild)
         {
             start.ArgumentList.Add($"-target:{target ?? action.ToString()}");
@@ -131,6 +172,8 @@ internal static class ProjectBuild
     // A program without a console: <OutputType> is WinExe.
     internal static bool IsWindowsProgram(string projectPath)
     {
+        if (NativeProject.Is(projectPath))
+            return NativeProject.IsWindowsProgram(projectPath);
         try
         {
             return System.Xml.Linq.XDocument.Load(projectPath).Descendants()
@@ -147,6 +190,8 @@ internal static class ProjectBuild
     // for every other, also one that does not say, as a library is what is built then.
     internal static string OutputKind(string projectPath)
     {
+        if (NativeProject.Is(projectPath))
+            return NativeProject.OutputKind(projectPath);
         try
         {
             var type = System.Xml.Linq.XDocument.Load(projectPath).Descendants()

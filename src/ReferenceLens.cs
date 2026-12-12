@@ -44,11 +44,25 @@ internal sealed class ReferenceLens : VisualLineElementGenerator, IBackgroundRen
     // A count was clicked: the offset of the name of its declaration, and where on the screen the words are.
     public event Action<int, Point>? Clicked;
 
-    public ReferenceLens(TextEditor editor)
+    // Raised when the lines that carry a count are other ones than before.
+    public event Action? LinesChanged;
+
+    // The lines that carry a count now, and the height of the room a count needs.
+    public IReadOnlyList<int> Lines => [.. items.Where(item => !item.Anchor.IsDeleted).Select(item => item.Anchor.Line)];
+
+    public double Height => LensHeight;
+
+    private readonly bool makesRoom;
+
+    // makesRoom false: the room above the lines is made by someone else, as by the diff view, which
+    // has to keep its two sides level.
+    public ReferenceLens(TextEditor editor, bool makesRoom = true)
     {
         this.editor = editor;
+        this.makesRoom = makesRoom;
         var view = editor.TextArea.TextView;
-        view.ElementGenerators.Add(this);
+        if (makesRoom)
+            view.ElementGenerators.Add(this);
         view.BackgroundRenderers.Add(this);
         view.MouseMove += (_, e) => Hover(Under(e.GetPosition(view)));
         view.MouseLeave += (_, _) => Hover(null);
@@ -114,8 +128,10 @@ internal sealed class ReferenceLens : VisualLineElementGenerator, IBackgroundRen
         // The heights of lines change only when the lines that carry a count do.
         if (same)
             View.InvalidateLayer(Layer);
-        else
+        else if (makesRoom)
             View.Redraw();
+        else
+            LinesChanged?.Invoke();
     }
 
     public void Update(string key, int count)
@@ -166,14 +182,19 @@ internal sealed class ReferenceLens : VisualLineElementGenerator, IBackgroundRen
         var dpi = VisualTreeHelper.GetDpi(textView).PixelsPerDip;
         foreach (var line in textView.VisualLines)
         {
-            if (At(line.FirstDocumentLine.LineNumber) is not { } item || line.Elements.Count == 0 || line.Elements[0] is not Spacer)
+            if (At(line.FirstDocumentLine.LineNumber) is not { } item || line.Elements.Count == 0 || line.TextLines.Count == 0 ||
+                makesRoom && line.Elements[0] is not Spacer)
+                continue;
+            // Right above the text of the line, where the room is; without room nothing is drawn.
+            var textTop = line.GetTextLineVisualYPosition(line.TextLines[0], VisualYPosition.TextTop);
+            if (textTop - line.VisualTop < LensHeight - 1)
                 continue;
 
             var document = line.FirstDocumentLine;
             var indent = TextUtilities.GetWhitespaceAfter(editor.Document, document.Offset).Length;
             var column = line.GetVisualColumn(Math.Min(indent, document.Length));
             var x = line.GetVisualPosition(column, VisualYPosition.LineTop).X - textView.HorizontalOffset;
-            var y = line.VisualTop - textView.VerticalOffset;
+            var y = textTop - LensHeight - textView.VerticalOffset;
             var words = (item.Count is { } count ? count == 1 ? "1 reference" : $"{count} references" : "– references") +
                         (item.Pending ? " ⌛" : "");
             var text = new FormattedText(words, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface,

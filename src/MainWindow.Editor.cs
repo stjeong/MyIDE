@@ -19,6 +19,9 @@ public partial class MainWindow
         TextBlock Caption, CSharpEditorSupport? CSharp)
     {
         public ProjectSource? Project { get; set; }
+
+        // Whether the project the user chose last has been tried for this tab, which is done once.
+        public bool ProjectPreferenceTried { get; set; }
         // Caption of a tab that is not named after its file, such as a diff.
         public string? Title { get; init; }
         public string? SolutionPath { get; set; }
@@ -35,7 +38,7 @@ public partial class MainWindow
 
     private static bool CanOpenInEditor(ExplorerNode node) =>
         IsFileNode(node) || node is { PathHint: not null } &&
-            (node.ProjectCount is not null || node is { Icon: "C#", SolutionEntryId: not null });
+            (node.ProjectCount is not null || node is { Icon: "C#" or "C++", SolutionEntryId: not null });
 
     private async void ActivateTreeItem(object sender, MouseButtonEventArgs e)
     {
@@ -61,6 +64,16 @@ public partial class MainWindow
         {
             e.Handled = true;
             node.SetRenaming(true);
+        }
+        // Alt+Enter: the "Properties" of the project.
+        else if (e.Key == Key.System && e.SystemKey == Key.Enter && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            var original = node.Original ?? node;
+            if (CanEditProperties(original) && projectOperation is null && !renaming)
+            {
+                e.Handled = true;
+                EditProjectProperties(original, showDebug: false);
+            }
         }
         else if (e.Key == Key.Enter && CanOpenInEditor(node))
         {
@@ -160,6 +173,14 @@ public partial class MainWindow
             _ = new GoEditorSupport(editor, path);
             _ = new BreakpointSupport(editor, path);
         }
+        else if (CppEditorSupport.Handles(path))
+        {
+            CppEditorSupport.ProjectFiles ??= () => [.. SolutionFiles().Select(file => file.Path).Where(CppEditorSupport.Handles)];
+            _ = new CppEditorSupport(editor, path);
+            _ = new BreakpointSupport(editor, path);
+        }
+        else
+            SimpleSyntax.Attach(editor, path);
         var caption = new TextBlock { Text = Path.GetFileName(path), VerticalAlignment = VerticalAlignment.Center };
         var (bar, picker) = CreateProjectPicker();
         bar.SetResourceReference(Border.BackgroundProperty, "Brush252C39");
@@ -205,6 +226,14 @@ public partial class MainWindow
             picker.Items.Add(new ComboBoxItem { Content = Path.GetFileNameWithoutExtension(project.Path), Tag = project });
         if (projects.Count > 1)
         {
+            // A tab that is new takes the project the user chose last in another, if the file is in it.
+            if (!document.ProjectPreferenceTried &&
+                projects.FirstOrDefault(project => StringComparer.OrdinalIgnoreCase.Equals(project.Path, preferredProjectPath)) is { } preferred)
+            {
+                document.Project = preferred;
+                document.SolutionPath = activeSolution?.Root.PathHint;
+            }
+            document.ProjectPreferenceTried = true;
             // A file opened without saying from which project starts with the first one.
             if (document.Project is null || !projects.Contains(document.Project))
             {
@@ -227,6 +256,10 @@ public partial class MainWindow
         }
     }
 
+    // The project the user chose last in the picker of an editor: the files opened after that
+    // start with it, where they are in it.
+    private string? preferredProjectPath;
+
     private void ChooseProject(EditorTab document)
     {
         if (refreshingProjectPicker || document.ProjectPicker?.SelectedItem is not ComboBoxItem { Tag: ProjectSource project } ||
@@ -235,8 +268,15 @@ public partial class MainWindow
 
         document.Project = project;
         document.SolutionPath = activeSolution?.Root.PathHint;
+        preferredProjectPath = project.Path;
         // Preprocessor symbols, and with them the dimmed code, completion and F12, follow the project.
         ApplyEditorSymbols(document);
+        // The counts of references were worked out for the symbols of the other project.
+        if (referenceLenses.TryGetValue(document.Editor, out var lens))
+        {
+            lens.Done = null;
+            ScheduleReferenceLenses();
+        }
         Status.Text = $"{Path.GetFileName(document.Path)} · {Path.GetFileNameWithoutExtension(project.Path)} 프로젝트 기준";
     }
 
@@ -279,6 +319,7 @@ public partial class MainWindow
         editor.SetResourceReference(TextEditor.LineNumbersForegroundProperty, "Brush9EAEC2");
         editor.TextArea.TextView.SetResourceReference(ICSharpCode.AvalonEdit.Rendering.TextView.LinkTextForegroundBrushProperty,
             "BrushSyntaxUrl");
+        TextSelectionRenderer.Attach(editor);
         return editor;
     }
 

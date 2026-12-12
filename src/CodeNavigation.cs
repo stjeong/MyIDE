@@ -277,9 +277,11 @@ internal static class CodeNavigation
         IEnumerable<string> symbols, IReadOnlyDictionary<string, LensCache> cache, Action<string, List<LensItem>> declared,
         Action<string, string, int> counted, Action<string, LensCache> finished, CancellationToken token) => Task.Run(() =>
     {
+        symbols = [.. symbols];
         var options = CSharpEditorSupport.CreateParseOptions(symbols);
         var trees = new Dictionary<string, SyntaxTree>(StringComparer.OrdinalIgnoreCase);
-        var mark = new System.Text.StringBuilder();
+        // The symbols decide which code there is, so counts for other symbols are not these counts.
+        var mark = new System.Text.StringBuilder(string.Join(';', symbols.Order(StringComparer.Ordinal))).Append('\n');
         foreach (var file in all.Concat(open).OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase))
         {
             if (trees.ContainsKey(file.Path) || Parse(file, options, token) is not { } tree)

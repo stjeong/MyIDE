@@ -8,16 +8,29 @@ namespace MyIDE;
 public partial class NewProjectWindow : Window
 {
     private sealed record FrameworkOption(string Label, string? Value);
-    private readonly string baseDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-    private string automaticDirectory = "";
-    private bool creating;
+    private sealed record KindOption(string Label, CppProjectKind Kind)
+    {
+        // What a screen reader says of the entry.
+        public override string ToString() => Label;
+    }
+    private readonly string baseDirectory;
+    // The folder each page proposes from its name, until the user writes another.
+    private string automaticDirectory = "", automaticCppDirectory = "";
+    private bool creating, dotNetReady;
     private int frameworkRequest;
     public string? SolutionPath { get; private set; }
 
-    public NewProjectWindow()
+    // baseDirectory: where the folder of the project is proposed in; the documents folder when null.
+    public NewProjectWindow(string? baseDirectory = null)
     {
+        this.baseDirectory = baseDirectory is not null && Directory.Exists(baseDirectory)
+            ? baseDirectory : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         InitializeComponent();
         ProjectName.Text = "MyProject";
+        CppStandardPicker.ItemsSource = NewCppProject.Standards;
+        CppStandardPicker.SelectedItem = NewCppProject.Standards.First(standard => standard.Label == "C++20");
+        ShowCppKinds();
+        CppName.Text = "MyProject";
         Loaded += LoadTemplates;
         Closing += (_, e) => e.Cancel = creating;
         DpiChanged += (_, _) => InvalidateMeasure();
@@ -50,7 +63,8 @@ public partial class NewProjectWindow : Window
         FrameworkPicker.ItemsSource = new[] { defaultOption };
         FrameworkPicker.SelectedIndex = 0;
         FrameworkPicker.IsEnabled = false;
-        CreateButton.IsEnabled = false;
+        dotNetReady = false;
+        UpdateCreateButton();
         if (TemplatePicker.SelectedItem is not ProjectTemplate template)
             return;
 
@@ -75,42 +89,96 @@ public partial class NewProjectWindow : Window
         finally
         {
             if (request == frameworkRequest)
-                CreateButton.IsEnabled = true;
+            {
+                dotNetReady = true;
+                UpdateCreateButton();
+            }
         }
+    }
+
+    private bool OnCppPage => CppTab?.IsChecked == true;
+
+    // A C++ project needs nothing loaded; a .NET one the templates and their versions.
+    private void UpdateCreateButton() => CreateButton.IsEnabled = !creating && (OnCppPage || dotNetReady);
+
+    private void SwitchTab(object sender, RoutedEventArgs e)
+    {
+        // The first Checked event arrives while the XAML is still loading.
+        if (CppOptions is null || Options is null)
+            return;
+        CppOptions.Visibility = OnCppPage ? Visibility.Visible : Visibility.Collapsed;
+        Options.Visibility = OnCppPage ? Visibility.Collapsed : Visibility.Visible;
+        UpdateCreateButton();
+    }
+
+    private void PlatformChanged(object sender, RoutedEventArgs e)
+    {
+        if (CppKindPicker is not null)
+            ShowCppKinds();
+    }
+
+    // The kinds of project of the platform chosen; the kind both have stays chosen.
+    private void ShowCppKinds()
+    {
+        var chosen = (CppKindPicker.SelectedItem as KindOption)?.Kind;
+        var kinds = NewCppProject.KindsOf(LinuxPlatform.IsChecked == true ? CppPlatform.Linux : CppPlatform.Windows)
+            .Select(kind => new KindOption(kind.Label, kind.Kind)).ToArray();
+        CppKindPicker.ItemsSource = kinds;
+        CppKindPicker.SelectedItem = kinds.FirstOrDefault(kind => kind.Kind == chosen) ?? kinds[0];
     }
 
     private void ProjectNameChanged(object sender, TextChangedEventArgs e)
     {
-        if (ProjectDirectory is null || ProjectDirectory.Text != automaticDirectory)
+        var cpp = sender == CppName;
+        var directory = cpp ? CppDirectory : ProjectDirectory;
+        if (directory is null || directory.Text != (cpp ? automaticCppDirectory : automaticDirectory))
             return;
 
-        var name = ProjectName.Text.Trim();
+        var name = ((TextBox)sender).Text.Trim();
         var folder = name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 ? name : "";
-        automaticDirectory = Path.Combine(baseDirectory, folder);
-        ProjectDirectory.Text = automaticDirectory;
+        var proposed = Path.Combine(baseDirectory, folder);
+        if (cpp)
+            automaticCppDirectory = proposed;
+        else
+            automaticDirectory = proposed;
+        directory.Text = proposed;
     }
 
     private void Browse(object sender, RoutedEventArgs e)
     {
+        var directory = OnCppPage ? CppDirectory : ProjectDirectory;
         var dialog = new OpenFolderDialog { Title = "프로젝트 폴더 선택" };
-        if (Directory.Exists(ProjectDirectory.Text))
-            dialog.InitialDirectory = ProjectDirectory.Text;
+        if (Directory.Exists(directory.Text))
+            dialog.InitialDirectory = directory.Text;
         if (dialog.ShowDialog(this) == true)
-            ProjectDirectory.Text = dialog.FolderName;
+            directory.Text = dialog.FolderName;
     }
 
     private async void Create(object sender, RoutedEventArgs e)
     {
-        if (creating || TemplatePicker.SelectedItem is not ProjectTemplate template)
+        var cpp = OnCppPage;
+        var template = TemplatePicker.SelectedItem as ProjectTemplate;
+        if (creating || !cpp && template is null)
             return;
 
         creating = true;
-        Options.IsEnabled = CreateButton.IsEnabled = CancelButton.IsEnabled = false;
+        Options.IsEnabled = CppOptions.IsEnabled = DotNetTab.IsEnabled = CppTab.IsEnabled = false;
+        CreateButton.IsEnabled = CancelButton.IsEnabled = false;
         Feedback.Text = "프로젝트와 솔루션을 만드는 중…";
         try
         {
-            var framework = (FrameworkPicker.SelectedItem as FrameworkOption)?.Value;
-            SolutionPath = await NewProject.CreateAsync(template, ProjectName.Text, ProjectDirectory.Text.Trim(), framework);
+            if (cpp)
+            {
+                SolutionPath = await NewCppProject.CreateAsync(
+                    LinuxPlatform.IsChecked == true ? CppPlatform.Linux : CppPlatform.Windows,
+                    ((KindOption)CppKindPicker.SelectedItem).Kind, (CppStandardChoice)CppStandardPicker.SelectedItem,
+                    CppName.Text, CppDirectory.Text.Trim());
+            }
+            else
+            {
+                var framework = (FrameworkPicker.SelectedItem as FrameworkOption)?.Value;
+                SolutionPath = await NewProject.CreateAsync(template!, ProjectName.Text, ProjectDirectory.Text.Trim(), framework);
+            }
             creating = false;
             DialogResult = true;
         }
@@ -121,7 +189,8 @@ public partial class NewProjectWindow : Window
         finally
         {
             creating = false;
-            Options.IsEnabled = CreateButton.IsEnabled = CancelButton.IsEnabled = true;
+            Options.IsEnabled = CppOptions.IsEnabled = DotNetTab.IsEnabled = CppTab.IsEnabled = CancelButton.IsEnabled = true;
+            UpdateCreateButton();
         }
     }
 }

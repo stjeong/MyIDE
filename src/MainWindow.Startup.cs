@@ -15,6 +15,43 @@ public partial class MainWindow
 
     private static bool IsRunnable(ExplorerNode project) => project.ProjectKind == "Exe";
 
+    // The debug settings of the projects read so far, by project file, for each configuration.
+    private readonly Dictionary<string, Dictionary<string, DebugSettings>> projectDebugSettings = new(StringComparer.OrdinalIgnoreCase);
+
+    // The configuration and platform chosen in the toolbar.
+    private BuildConfiguration? ToolbarConfiguration() =>
+        ConfigurationPicker.SelectedItem is SolutionConfiguration selected && PlatformPicker.SelectedItem is string platform
+            ? new BuildConfiguration(selected.Name, platform) : null;
+
+    private Dictionary<string, DebugSettings> DebugSettingsOfProject(string projectPath)
+    {
+        if (!projectDebugSettings.TryGetValue(projectPath, out var settings))
+            projectDebugSettings[projectPath] = settings = ProjectDebugSettings.Read(projectPath);
+        return settings;
+    }
+
+    // The "디버그" page of a project for a configuration of the solution: what was saved for it,
+    // else what was saved for the project before there was one for each configuration.
+    private DebugSettings? DebugSettingsOf(ExplorerNode project, BuildConfiguration? configuration)
+    {
+        if (project.SourceProject is not { } source)
+            return null;
+        return DebugSettingsOfProject(source.Path).GetValueOrDefault(ProjectDebugSettings.KeyOf(configuration))
+            ?? (project.SolutionEntryId is { } id ? startupProject.Settings.GetValueOrDefault(id) : null);
+    }
+
+    // A project is offered to be run when it builds a program, or when its "디버그" page names one
+    // for the configuration of the toolbar, as a library with the program that loads it.
+    private bool CanRun(ExplorerNode project) =>
+        IsRunnable(project) || DebugSettingsOf(project, ToolbarConfiguration()) is { Executable.Length: > 0 };
+
+    // The list beside the run button follows the configuration of the toolbar.
+    private void RefreshStartupChoices()
+    {
+        if (activeSolution is { } solution)
+            ShowStartupChoices(solution, StartupNode());
+    }
+
     private ExplorerNode? StartupNode()
     {
         if (activeSolution is not { } solution)
@@ -28,6 +65,7 @@ public partial class MainWindow
     private void LoadStartupProject()
     {
         startupProject = activeSolution?.Root.PathHint is { } path ? StartupProject.Read(path) : new StartupProject(null, []);
+        projectDebugSettings.Clear();
         MarkStartupProject();
     }
 
@@ -41,7 +79,124 @@ public partial class MainWindow
             project.SetStartup(project == startup);
         if (ExplorerFiltered)
             ApplyExplorerSearch();
+        ShowStartupChoices(solution, startup);
         _ = RefreshDevicesAsync();
+    }
+
+    // An entry of the list beside the run button; Node is null for "Select ...".
+    private sealed record StartupChoice(string Name, ExplorerNode? Node);
+
+    private bool fillingStartupPicker;
+
+    // The list beside the run button: the projects that can be run, and the startup project if it
+    // is none of them. With no startup project "Select ..." is shown.
+    private void ShowStartupChoices(SolutionStructure solution, ExplorerNode? startup)
+    {
+        var choices = solution.Projects.Where(project => !project.IsUnloaded && (CanRun(project) || project == startup))
+            .OrderBy(project => project.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(project => new StartupChoice(project.Name, project)).ToList();
+        if (startup is null)
+            choices.Insert(0, new StartupChoice("Select ...", null));
+        fillingStartupPicker = true;
+        try
+        {
+            StartupPicker.ItemsSource = choices;
+            StartupPicker.SelectedItem = choices.FirstOrDefault(choice => choice.Node == startup);
+        }
+        finally
+        {
+            fillingStartupPicker = false;
+        }
+    }
+
+    private void StartupPicked(object sender, SelectionChangedEventArgs e)
+    {
+        if (fillingStartupPicker || StartupPicker.SelectedItem is not StartupChoice { Node: { SolutionEntryId: { } id } node })
+            return;
+        if (node != StartupNode())
+            ChooseStartup(id);
+    }
+
+    // The variables by name. One given twice has its last value, and names differ by more than
+    // case, as the environment of a process on Windows has it.
+    private static Dictionary<string, string> Variables(IEnumerable<KeyValuePair<string, string>> pairs)
+    {
+        var variables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in pairs)
+            variables[name] = value;
+        return variables;
+    }
+
+    private void ShowProjectProperties(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: ExplorerNode node })
+            EditProjectProperties(node.Original ?? node, showDebug: false);
+    }
+
+    // Whether the node is a project whose "Properties" can be shown now.
+    private bool CanEditProperties(ExplorerNode node) =>
+        node.SourceProject is { Path: { } projectFile } project && node.SolutionEntryId == project.Id && !node.IsUnloaded &&
+        ProjectProperties.Handles(projectFile);
+
+    // The "Properties" window of a project, for the configurations of the solution. What is changed
+    // on "일반" is written to the project file; the "디버그" page is kept for each configuration in
+    // the .myide directory beside the project file. Gives the debug settings of the configuration of
+    // the toolbar as they are after "확인", null when cancelled.
+    private DebugSettings? EditProjectProperties(ExplorerNode node, bool showDebug)
+    {
+        if (node.SolutionEntryId is not { } id || node.SourceProject is not { } project ||
+            activeSolution is not { Root.PathHint: { } solutionPath } solution)
+            return null;
+        var selected = ToolbarConfiguration();
+        if (StartupDialogs.EditProperties(this, node.Name, project.Path, solution.Configurations, selected,
+                configuration => solution.GetProjectConfiguration(id, configuration),
+                configuration => DebugSettingsOf(node, configuration) ?? DebugSettings.Empty,
+                needsProgram: !IsRunnable(node), requireProgram: showDebug && !IsRunnable(node), showDebug)
+            is not { } edited)
+            return null;
+
+        var stored = new Dictionary<string, DebugSettings>(DebugSettingsOfProject(project.Path), StringComparer.OrdinalIgnoreCase);
+        // What was saved for the project before stands for every configuration it was not saved for.
+        var legacy = startupProject.Settings.GetValueOrDefault(id);
+        if (legacy is not null)
+        {
+            foreach (var configuration in solution.Configurations)
+            {
+                foreach (var platform in configuration.Platforms)
+                    stored.TryAdd(ProjectDebugSettings.KeyOf(new BuildConfiguration(configuration.Name, platform)), legacy);
+            }
+            if (selected is null)
+                stored.TryAdd(ProjectDebugSettings.KeyOf(null), legacy);
+        }
+        foreach (var (key, settings) in edited.Debug)
+        {
+            if (settings.IsEmpty)
+                stored.Remove(key);
+            else
+                stored[key] = settings;
+        }
+        if (ProjectDebugSettings.Save(project.Path, stored))
+        {
+            projectDebugSettings[project.Path] = stored;
+            if (legacy is not null)
+            {
+                var all = new Dictionary<Guid, DebugSettings>(startupProject.Settings);
+                all.Remove(id);
+                startupProject = startupProject with { Settings = all };
+                startupProject.Save(solutionPath);
+            }
+        }
+        else
+            Status.Text = "디버그 설정을 저장할 수 없습니다.";
+        if (edited.Changed)
+        {
+            Status.Text = $"{node.Name} · 프로젝트 속성을 저장했습니다.";
+            // What the editors show of the project, as its C++ standard, follows the file.
+            foreach (var document in EditorTabs.Items.OfType<TabItem>().Select(tab => tab.Tag).OfType<EditorTab>())
+                ApplyEditorSymbols(document);
+        }
+        RefreshStartupChoices();
+        return DebugSettingsOf(node, ToolbarConfiguration());
     }
 
     private void SetStartupProject(object sender, RoutedEventArgs e)
@@ -112,31 +267,37 @@ public partial class MainWindow
             return;
         }
 
-        DebugSettings? settings = null;
+        // settings: a program named on the "디버그" page is what is started. own: for a project that
+        // builds its program, the arguments, directory and environment given there.
+        var settings = DebugSettingsOf(node, ToolbarConfiguration());
+        DebugSettings? own = null;
         if (!IsRunnable(node))
         {
-            settings = startupProject.Settings.GetValueOrDefault(id);
+            // Nothing says what to start: the "디버그" page of the properties asks.
             if (settings is null || settings.Executable.Length == 0)
             {
-                settings = StartupDialogs.EditSettings(this, node.Name, settings ?? DebugSettings.Empty,
-                    Path.GetDirectoryName(project.Path) ?? "");
-                if (settings is null)
+                settings = EditProjectProperties(node, showDebug: true);
+                if (settings is null || settings.Executable.Length == 0)
                     return;
-                startupProject = startupProject with
-                {
-                    Settings = new Dictionary<Guid, DebugSettings>(startupProject.Settings) { [id] = settings }
-                };
-                if (!startupProject.Save(solutionPath))
-                    Status.Text = "디버그 설정을 저장할 수 없습니다.";
             }
         }
+        else if (settings is { Executable.Length: 0 })
+            (own, settings) = (settings, null);
 
         // What runs is what is on disk and built from it.
         if (!SaveAllEditors())
             return;
-        if (!await RunBuildActionAsync(new MenuItem { Tag = solution.Root, CommandParameter = nameof(ProjectAction.Build) }) ||
-            closing || activeSolution != solution)
+        SolutionBuild.ForgetFailures();
+        var built = await RunBuildActionAsync(new MenuItem { Tag = solution.Root, CommandParameter = nameof(ProjectAction.Build) });
+        if (closing || activeSolution != solution)
             return;
+        // Errors in projects the startup project does not need do not keep it from running.
+        if (!built)
+        {
+            if (!SolutionBuild.BuiltDespiteFailures(id))
+                return;
+            Status.Text = $"{node.Name}에 필요하지 않은 프로젝트의 빌드 오류는 무시하고 실행합니다.";
+        }
 
         try
         {
@@ -160,7 +321,7 @@ public partial class MainWindow
                 shown = $"\"{program}\" {arguments}".TrimEnd();
                 debugProgram = program;
                 debugArguments = SplitArguments(arguments);
-                debugEnvironment = settings.Environment.ToDictionary(pair => pair.Key, pair => pair.Value);
+                debugEnvironment = Variables(settings.Environment);
             }
             else
             {
@@ -177,17 +338,28 @@ public partial class MainWindow
                     Status.Text = $"{node.Name} · 빌드된 실행 파일을 찾을 수 없습니다." + (target is null ? "" : $" ({target})");
                     return;
                 }
-                directory = Path.GetDirectoryName(target)!;
+                directory = own is { WorkingDirectory.Length: > 0 }
+                    ? Path.GetFullPath(own.WorkingDirectory, Path.GetDirectoryName(project.Path)!) : Path.GetDirectoryName(target)!;
                 debugProgram = target;
+                var ownArguments = own is null ? "" : string.Join(' ', own.Arguments.Split(['\r', '\n'],
+                    StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+                if (own is not null)
+                {
+                    debugArguments = SplitArguments(ownArguments);
+                    debugEnvironment = Variables(own.Environment);
+                }
                 // A .NET program is a .dll with a host beside it; without the host, dotnet runs it.
                 var host = Path.ChangeExtension(target, ".exe");
                 var command = target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? $"\"{target}\""
                     : File.Exists(host) ? $"\"{host}\"" : $"dotnet \"{target}\"";
+                if (ownArguments.Length > 0)
+                    command += " " + ownArguments;
                 shown = command;
                 if (ProjectBuild.IsWindowsProgram(project.Path))
                 {
                     start = command.StartsWith("dotnet ", StringComparison.Ordinal)
-                        ? new ProcessStartInfo("dotnet", $"\"{target}\"") : new ProcessStartInfo(command.Trim('"'));
+                        ? new ProcessStartInfo("dotnet", $"\"{target}\" {ownArguments}".TrimEnd())
+                        : new ProcessStartInfo(target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? target : host, ownArguments);
                     start.WorkingDirectory = directory;
                     start.UseShellExecute = false;
                 }
@@ -201,9 +373,16 @@ public partial class MainWindow
                 }
             }
 
+            foreach (var (name, value) in own?.Environment ?? [])
+                start.Environment[name] = value;
             if (debug)
             {
-                await StartDotNetDebugAsync(node.Name, debugProgram, debugArguments, directory, debugEnvironment);
+                // The debugger of the "디버그" page; Auto: by the project.
+                var kind = (settings ?? own)?.Debugger ?? DebuggerType.Auto;
+                if (kind == DebuggerType.NativeOnly || kind == DebuggerType.Auto && NativeProject.Is(project.Path))
+                    StartNativeDebug(node.Name, debugProgram, debugArguments, directory, debugEnvironment);
+                else
+                    await StartDotNetDebugAsync(node.Name, debugProgram, debugArguments, directory, debugEnvironment, kind);
                 return;
             }
 

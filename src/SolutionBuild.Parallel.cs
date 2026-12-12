@@ -7,6 +7,16 @@ namespace MyIDE;
 // allow, with the output of each marked by its number as Visual Studio does: "3>…".
 internal static partial class SolutionBuild
 {
+    // The projects the last build of the solution could not build; null when it did not come to
+    // building them, as when the packages could not be restored or it was stopped.
+    private static volatile HashSet<Guid>? LastFailures;
+
+    // Whether the last build of the solution failed only in projects other than this one, which
+    // then is built, with all it needs, and can be run.
+    public static bool BuiltDespiteFailures(Guid project) => LastFailures is { Count: > 0 } failed && !failed.Contains(project);
+
+    public static void ForgetFailures() => LastFailures = null;
+
     private sealed record Unit(Guid Id, string Name, string Path)
     {
         public HashSet<Guid> Needs { get; } = [];
@@ -26,7 +36,8 @@ internal static partial class SolutionBuild
         var units = solution.Projects.Where(node => node.SourceProject is not null)
             .Select(node => new Unit(node.SourceProject!.Id, node.Name, Path.GetFullPath(node.SourceProject.Path)))
             .GroupBy(unit => unit.Id).Select(group => group.First()).ToList();
-        if (units.Count(unit => !excluded.Contains(unit.Id)) < 2)
+        // A solution with a C++ project is left to MSBuild as a whole, which builds it side by side itself.
+        if (units.Count(unit => !excluded.Contains(unit.Id)) < 2 || units.Any(unit => NativeProject.Is(unit.Path)))
             return (null, null);
         var byPath = new Dictionary<string, Unit>(StringComparer.OrdinalIgnoreCase);
         foreach (var unit in units)
@@ -96,6 +107,7 @@ internal static partial class SolutionBuild
         BuildConfiguration? configuration, IReadOnlySet<Guid> excluded, Action<string> log, CancellationToken token,
         Action<int, int>? progress, bool force)
     {
+        LastFailures = null;
         progress?.Invoke(0, units.Count);
         BuildConfiguration? Own(Unit unit) => configuration is null ? null : solution.GetProjectConfiguration(unit.Id, configuration);
 
@@ -191,6 +203,8 @@ internal static partial class SolutionBuild
         }
         var broken = failed.Count - skipped;
         log($"========== Build: {succeeded.Count - current} succeeded, {broken} failed, {current} up-to-date, {skipped} skipped ==========");
+        // A project that could not be built because of one it needs is among the failed too.
+        LastFailures = failed;
         return failed.Count == 0 ? 0 : 1;
 
         async Task<int> BuildAsync(Unit unit, int order, List<string> made)

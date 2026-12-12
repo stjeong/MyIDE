@@ -201,9 +201,26 @@ public partial class MainWindow
         var terminal = new MenuItem { Header = "Terminal" };
         terminal.Click += (_, _) => OpenTabLocation(tab, terminal: true);
         var openIn = new MenuItem { Header = "Open in", Items = { explorer, terminal } };
-        var menu = new ContextMenu { Items = { closeOthers, detach, openIn, new Separator(), hex } };
+        // The path of the file the tab shows.
+        string? PathOfTab() => tab.Tag is EditorTab { Path: var path } && Path.IsPathFullyQualified(path) ? path : null;
+        var copyPath = new MenuItem { Header = "Copy Full Path" };
+        copyPath.Click += (_, _) =>
+        {
+            if (PathOfTab() is not { } path)
+                return;
+            try
+            {
+                Clipboard.SetText(path);
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                Status.Text = "클립보드에 경로를 복사할 수 없습니다.";
+            }
+        };
+        var menu = new ContextMenu { Items = { closeOthers, detach, openIn, copyPath, new Separator(), hex } };
         menu.Opened += (_, _) =>
         {
+            copyPath.IsEnabled = PathOfTab() is not null;
             closeOthers.IsEnabled = EditorTabs.Items.Count > 1;
             openIn.IsEnabled = TabLocation(tab) is not null;
             // Only a tab that shows one file as text has something to switch.

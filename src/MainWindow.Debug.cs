@@ -44,6 +44,23 @@ public partial class MainWindow
     private void DebugKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // Ctrl+- and Ctrl+Shift+-: back and forward among the places the caret was at.
+        if (HandlePlaceKey(e))
+            return;
+        // Shift+F9 makes a watch of what is selected in the editor, or of the word at the caret.
+        if (key == Key.F9 && Keyboard.Modifiers == ModifierKeys.Shift)
+        {
+            if (AddWatchFromEditor())
+                e.Handled = true;
+            return;
+        }
+        // Ctrl+Alt+B shows the Breakpoints view.
+        if (key == Key.B && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+        {
+            e.Handled = true;
+            ShowBreakpoints();
+            return;
+        }
         // Ctrl+Shift+Q builds the whole solution, as "Build Solution" of its node does.
         if (key == Key.Q && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
@@ -70,8 +87,8 @@ public partial class MainWindow
             }
             return;
         }
-        // F11 in a diff shows it on the whole screen, and back; while the debugger is stopped it steps.
-        if (key == Key.F11 && Keyboard.Modifiers == ModifierKeys.None && debugger is not { IsStopped: true } &&
+        // F11 in a diff shows it on the whole screen, and back; while a program is debugged it steps.
+        if (key == Key.F11 && Keyboard.Modifiers == ModifierKeys.None && debugger is null &&
             DiffTabOf(sender) is { } diff)
         {
             e.Handled = true;
@@ -88,9 +105,12 @@ public partial class MainWindow
             StartOrContinueDebug(this, e);
         else if (key == Key.F5 && shift && debugger is not null)
             debugger.Stop();
-        else if (key == Key.F10 && !shift && debugger is { IsStopped: true })
+        // For as long as a program is debugged these two keys are steps and nothing else: pressed
+        // while it runs they do nothing, instead of F10 going to the menu of the window, which
+        // then takes the key pressed next.
+        else if (key == Key.F10 && !shift && debugger is not null)
             debugger.Resume("next");
-        else if (key == Key.F11 && debugger is { IsStopped: true })
+        else if (key == Key.F11 && debugger is not null)
             debugger.Resume(shift ? "return" : "step");
         else
             return;
@@ -184,6 +204,8 @@ public partial class MainWindow
         DebugStack.ItemsSource = null;
         DebugVariables.ItemsSource = null;
         DebugMessage.Visibility = Visibility.Collapsed;
+        // The watches stay, without values.
+        _ = ShowWatchesAsync();
     }
 
     // The variables of the frame, and its line in the editor. Only the innermost frame is where the program is.
@@ -192,7 +214,8 @@ public partial class MainWindow
         if (DebugStack.SelectedItem is not DebugFrame frame || debugger is not { IsStopped: true } session)
             return;
 
-        DebugVariables.ItemsSource = frame.Variables;
+        ShowDebugVariables(frame, session);
+        _ = ShowWatchesAsync();
         if (!File.Exists(frame.File))
             return;
         if (DebugStack.SelectedIndex == 0)

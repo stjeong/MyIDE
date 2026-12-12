@@ -25,6 +25,11 @@ internal interface IDebugSession
     void Resume(string command);
     void Pause();
     void Stop();
+    // What is below a variable of the frame: the fields of an object, the elements of an array.
+    Task<IReadOnlyList<DebugVariable>> ChildrenAsync(DebugVariable variable, DebugFrame frame);
+    // The value of an expression in the frame, under the name of the expression. A value in
+    // "<" and ">" says why there is none; an empty one that nothing could be asked.
+    Task<DebugVariable> EvaluateAsync(string expression, DebugFrame frame);
 }
 
 // One debugged run through a debugger that speaks the Debug Adapter Protocol over a port.
@@ -34,7 +39,12 @@ internal sealed class DapDebugger : IDebugSession
 {
     private const int MaxFramesWithVariables = 20;
 
-    private readonly object launch;
+    private object launch;
+    // netcoredbg is spoken to through its standard input and output: where it listens on a port
+    // instead, it ends as soon as a request is not there yet when it reads.
+    private bool piped;
+    // The process to attach to, once it has a .NET runtime; null from it when there will be none.
+    private Func<CancellationToken, Task<int?>>? target;
     private readonly CancellationTokenSource cancel = new();
     private readonly Dictionary<int, TaskCompletionSource<JsonElement>> waiting = [];
     private readonly StringBuilder output = new();
@@ -71,12 +81,18 @@ internal sealed class DapDebugger : IDebugSession
     });
 
     // program: the .dll of a .NET program, which dotnet runs, or an executable.
-    public static DapDebugger DotNet(string program, string[] arguments, string directory, IDictionary<string, string> environment) =>
+    public static DapDebugger DotNet(string program, string[] arguments, string directory, IDictionary<string, string> environment,
+        bool piped = false) =>
         new("coreclr", new
         {
             request = "launch", program, args = arguments, cwd = directory, env = environment, stopAtEntry = false,
             justMyCode = true
-        });
+        }) { piped = piped };
+
+    // For a program that is not .NET itself but loads it, or starts the process that does, such as
+    // IIS Express: netcoredbg cannot start that, only attach to the process that has the runtime.
+    public static DapDebugger DotNetAttach(Func<CancellationToken, Task<int?>> target) =>
+        new("coreclr", new { request = "attach" }) { piped = true, target = target };
 
     // What the program wrote, where the debugger passes it on: the text and whether it is an error.
     public event Action<string, bool>? Output;
@@ -98,8 +114,19 @@ internal sealed class DapDebugger : IDebugSession
         host = console;
         try
         {
+            var command = "launch";
+            if (target is not null)
+            {
+                if (await target(cancel.Token) is not { } process)
+                {
+                    Failed?.Invoke("프로그램이 .NET 런타임을 로드하지 않고 끝났습니다.");
+                    return;
+                }
+                command = "attach";
+                launch = new { request = "attach", processId = process };
+            }
             // dlv takes a moment to listen.
-            for (var attempt = 0; client is null; attempt++)
+            for (var attempt = 0; client is null && !piped; attempt++)
             {
                 cancel.Token.ThrowIfCancellationRequested();
                 if (console.HasExited || attempt > 100)
@@ -116,8 +143,8 @@ internal sealed class DapDebugger : IDebugSession
                     await Task.Delay(150, cancel.Token);
                 }
             }
-            stream = client.GetStream();
-            var reading = ReadAsync(stream);
+            stream = piped ? console.StandardInput.BaseStream : client!.GetStream();
+            var reading = ReadAsync(piped ? console.StandardOutput.BaseStream : stream);
             await RequestAsync("initialize", new
             {
                 clientID = "myide", adapterID = adapter, linesStartAt1 = true, columnsStartAt1 = true, pathFormat = "path"
@@ -125,7 +152,19 @@ internal sealed class DapDebugger : IDebugSession
             try
             {
                 // Answered once the program is built, which is also when breakpoints are asked for.
-                await RequestAsync("launch", launch);
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        await RequestAsync(command, launch);
+                        break;
+                    }
+                    catch (DapException) when (target is not null && attempt < 5)
+                    {
+                        // The runtime is there but not far enough yet.
+                        await Task.Delay(500, cancel.Token);
+                    }
+                }
                 launched?.TrySetResult();
             }
             catch (DapException error)
@@ -300,15 +339,13 @@ internal sealed class DapDebugger : IDebugSession
                             continue;
                         var listed = await RequestAsync("variables",
                             new { variablesReference = scope.GetProperty("variablesReference").GetInt32() });
-                        variables.AddRange(listed.GetProperty("variables").EnumerateArray().Select(item => new DebugVariable(
-                            item.GetProperty("name").GetString() ?? "", item.GetProperty("value").GetString() ?? "",
-                            item.TryGetProperty("type", out var type) ? type.GetString() ?? "" : "")));
+                        variables.AddRange(listed.GetProperty("variables").EnumerateArray().Select(VariableOf));
                     }
                 }
                 var file = frame.TryGetProperty("source", out var source) && source.TryGetProperty("path", out var path)
                     ? path.GetString() ?? "" : "";
                 frames.Add(new DebugFrame(file.Replace('/', Path.DirectorySeparatorChar), frame.GetProperty("line").GetInt32(),
-                    frame.GetProperty("name").GetString() ?? "", variables));
+                    frame.GetProperty("name").GetString() ?? "", variables, frame.GetProperty("id").GetInt32()));
             }
             if (ended)
                 return;
@@ -320,6 +357,51 @@ internal sealed class DapDebugger : IDebugSession
             or KeyNotFoundException or InvalidOperationException)
         {
             Trace.TraceWarning("Could not read where the program stopped: {0}", error.Message);
+        }
+    }
+
+    private static DebugVariable VariableOf(JsonElement item)
+    {
+        var reference = item.TryGetProperty("variablesReference", out var number) && number.ValueKind == JsonValueKind.Number
+            ? number.GetInt32() : 0;
+        return new DebugVariable(item.GetProperty("name").GetString() ?? "", item.GetProperty("value").GetString() ?? "",
+            item.TryGetProperty("type", out var type) ? type.GetString() ?? "" : "", reference, Expandable: reference > 0);
+    }
+
+    public async Task<IReadOnlyList<DebugVariable>> ChildrenAsync(DebugVariable variable, DebugFrame frame)
+    {
+        if (!IsStopped || ended || variable.Reference <= 0)
+            return [];
+        try
+        {
+            var listed = await RequestAsync("variables", new { variablesReference = variable.Reference });
+            return [.. listed.GetProperty("variables").EnumerateArray().Select(VariableOf)];
+        }
+        catch (Exception error) when (error is DapException or IOException or KeyNotFoundException or InvalidOperationException)
+        {
+            return [];
+        }
+    }
+
+    public async Task<DebugVariable> EvaluateAsync(string expression, DebugFrame frame)
+    {
+        if (!IsStopped || ended)
+            return new DebugVariable(expression, "", "");
+        try
+        {
+            var answer = await RequestAsync("evaluate", new { expression, frameId = frame.Id, context = "watch" });
+            var reference = answer.TryGetProperty("variablesReference", out var number) && number.ValueKind == JsonValueKind.Number
+                ? number.GetInt32() : 0;
+            return new DebugVariable(expression, answer.GetProperty("result").GetString() ?? "",
+                answer.TryGetProperty("type", out var type) ? type.GetString() ?? "" : "", reference, Expandable: reference > 0);
+        }
+        catch (DapException error)
+        {
+            return new DebugVariable(expression, $"<{error.Message}>", "");
+        }
+        catch (Exception error) when (error is IOException or KeyNotFoundException or InvalidOperationException)
+        {
+            return new DebugVariable(expression, "", "");
         }
     }
 
@@ -336,6 +418,7 @@ internal sealed class DapDebugger : IDebugSession
         {
             // One write, so two requests never mix.
             stream.Write([.. head, .. body]);
+            stream.Flush();
         }
         catch (Exception error) when (error is IOException or ObjectDisposedException)
         {

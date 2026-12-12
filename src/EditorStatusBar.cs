@@ -28,6 +28,13 @@ internal static class EditorStatusBar
         var length = Cell("문서의 줄 수와 글자 수");
         encodingCell.Text = Describe(encoding);
         language.Text = LanguageOf(path);
+        // A C or C++ file says the standard its words are those of: that of its project, or the newest.
+        if (CppEditorSupport.Of(editor) is { } cpp)
+        {
+            void Show() => language.Text = CppLanguage.NameOf(cpp.Standard);
+            cpp.StandardChanged += Show;
+            Show();
+        }
 
         var panel = new DockPanel { LastChildFill = false };
         foreach (var cell in new[] { position, selection })
@@ -139,6 +146,7 @@ internal static class EditorStatusBar
         ".json" => "JSON", ".md" => "Markdown", ".js" => "JavaScript", ".ts" => "TypeScript", ".html" or ".htm" => "HTML", ".css" => "CSS",
         ".yml" or ".yaml" => "YAML", ".sln" => "Solution", ".txt" => "Text", ".cpp" or ".cc" or ".h" or ".hpp" or ".c" => "C/C++",
         ".ps1" => "PowerShell", ".bat" or ".cmd" => "Batch", ".sql" => "SQL", ".mod" => "Go module",
+        ".rgs" => "Registry script", ".idl" or ".odl" => "IDL", ".def" => "Module definition", ".vcxproj" or ".filters" => "XML",
         "" => "Text",
         var other => other.TrimStart('.').ToUpperInvariant()
     };

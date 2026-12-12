@@ -36,6 +36,7 @@ public partial class MainWindow : Window
         // The XAML looks its colors up by name, so they have to exist before it loads.
         Theme.Apply(settings.DarkTheme, SyntaxColors());
         InitializeComponent();
+        WatchExplorerFilter();
         Title = AppTitle;
         SourceInitialized += (_, _) => Theme.ApplyTitleBar(this);
         PreviewKeyDown += DebugKeyDown;
@@ -190,7 +191,17 @@ public partial class MainWindow : Window
 
     private async void CreateProject(object sender, ExecutedRoutedEventArgs e)
     {
-        var dialog = new NewProjectWindow { Owner = this };
+        // Proposed beside what is selected in the Solution Explorer; with nothing selected, beside the solution.
+        var selected = (SolutionTree.SelectedItem as ExplorerNode) is { } shown ? shown.Original ?? shown : null;
+        var beside = selected switch
+        {
+            null => null,
+            { DirectoryPath: { } folder } => folder,
+            { PathHint: { } hint } => Directory.Exists(hint) ? hint : Path.GetDirectoryName(hint),
+            _ => null
+        };
+        beside ??= workspaceRoot?.PathHint is { } root ? Directory.Exists(root) ? root : Path.GetDirectoryName(root) : null;
+        var dialog = new NewProjectWindow(beside) { Owner = this };
         if (dialog.ShowDialog() == true && dialog.SolutionPath is { } path)
             await OpenRequestedAsync(path);
     }
@@ -209,6 +220,8 @@ public partial class MainWindow : Window
         activeSolution = null;
         folderProject = null;
         Breakpoints.Open(null);
+        OpenWatches(null);
+        CppIndex.SetHome(null);
         pendingSelection = null;
         SolutionTree.ItemsSource = null;
         ExplorerSearch.Clear();
@@ -246,7 +259,8 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = "솔루션 열기",
-            Filter = "Visual Studio 솔루션 (*.sln)|*.sln",
+            Filter = "솔루션 및 프로젝트 (*.sln;*.csproj;*.vcxproj)|*.sln;*.csproj;*.vcxproj|Visual Studio 솔루션 (*.sln)|*.sln|" +
+                     "프로젝트 (*.csproj;*.vcxproj)|*.csproj;*.vcxproj",
             CheckFileExists = true
         };
         if (dialog.ShowDialog(this) == true)
@@ -284,6 +298,15 @@ public partial class MainWindow : Window
                     if (unloaded is not null)
                         UnloadedProjects.Save(solutionFile, unloaded);
                 }
+                else if (!UnloadedProjects.KnowsNative(solutionFile) &&
+                         read.Projects.Where(project => project.PathHint is { } file && NativeProject.Is(file))
+                             .Select(project => project.SolutionEntryId).OfType<Guid>().ToHashSet() is { Count: > 0 } native &&
+                         UnloadedProjects.ReadVisualStudio(solutionFile) is { } known)
+                {
+                    // Saved before C++ projects were shown: those Visual Studio has unloaded are taken over now.
+                    unloaded.UnionWith(known.Intersect(native));
+                    UnloadedProjects.Save(solutionFile, unloaded);
+                }
                 foreach (var project in read.Projects.Where(project =>
                              project.SolutionEntryId is { } id && unloaded?.Contains(id) == true))
                     project.SetUnloaded(true);
@@ -295,6 +318,8 @@ public partial class MainWindow : Window
             folderProject = null;
             // The breakpoints of a solution are kept beside it, as those of a folder project are.
             Breakpoints.Open(Path.GetDirectoryName(solution.Root.PathHint!));
+            OpenWatches(Path.GetDirectoryName(solution.Root.PathHint!));
+            CppIndex.SetHome(Path.GetDirectoryName(solution.Root.PathHint!));
             InitializeWorkspaceTree(solution.Root, savedState);
             WindowPlacement.Restore(solution.Root.PathHint!, this);
             activeSolution = solution;
@@ -405,6 +430,9 @@ public partial class MainWindow : Window
     // MyIDE if the user says so; otherwise what is open is closed first.
     private async Task OpenRequestedAsync(string path, FolderProjectType? type = null)
     {
+        if (SolutionOf(path) is not { } resolved)
+            return;
+        path = resolved;
         if (workspaceRoot is not null || solutionLoad is not null)
         {
             var answer = ThemedQuestion.Ask(this, "MyIDE", "새로운 MyIDE 창을 띄워 여시겠습니까?", path);
@@ -437,7 +465,23 @@ public partial class MainWindow : Window
 
     // A directory opens as a folder project, anything else as a solution file.
     private Task OpenProjectAsync(string path) =>
-        Directory.Exists(path) ? LoadFolderAsync(path, null) : LoadSolutionAsync(path);
+        Directory.Exists(path) ? LoadFolderAsync(path, null)
+        : SolutionOf(path) is { } solution ? LoadSolutionAsync(solution) : Task.CompletedTask;
+
+    // What is opened for the path: for a project file the solution that has it, found in the
+    // folders above it or made now where the user says. null: the user gave up making one.
+    private string? SolutionOf(string path)
+    {
+        if (!ProjectSolution.IsProjectFile(path) || !File.Exists(path))
+            return path;
+        path = Path.GetFullPath(path);
+        if (ProjectSolution.FindRegistering(path) is { } found)
+        {
+            Status.Text = $"{Path.GetFileName(path)} · {found}";
+            return found;
+        }
+        return ProjectSolution.AskAndCreate(this, path);
+    }
 
     // type: null keeps the type the folder was opened with before.
     private async Task LoadFolderAsync(string directory, FolderProjectType? type)
@@ -464,6 +508,8 @@ public partial class MainWindow : Window
             activeSolution = null;
             folderProject = project;
             Breakpoints.Open(project.Directory);
+            OpenWatches(project.Directory);
+            CppIndex.SetHome(project.Directory);
             InitializeWorkspaceTree(root, WorkspaceState.Read(project.StatePath));
             WindowPlacement.Restore(project.StatePath, this);
             SetSolutionConfigurations([], null);
@@ -568,6 +614,10 @@ public partial class MainWindow : Window
         // The run and debug buttons are for both; the run configuration only for a folder project.
         PythonBar.Visibility = python || activeSolution is not null ? Visibility.Visible : Visibility.Collapsed;
         RunConfigurationName.Visibility = EditConfigurationButton.Visibility = python ? Visibility.Visible : Visibility.Collapsed;
+        // The projects of a solution that can be run, beside the run button.
+        StartupPicker.Visibility = activeSolution is null ? Visibility.Collapsed : Visibility.Visible;
+        if (activeSolution is null)
+            StartupPicker.ItemsSource = null;
         ShowRunConfigurationName();
         UpdateDebugUi();
         ConfigurationPicker.ItemsSource = configurations;
@@ -597,6 +647,7 @@ public partial class MainWindow : Window
             updatingPlatformPicker = false;
         }
         RefreshEditorSymbols();
+        RefreshStartupChoices();
     }
 
     private void ChangeDock(object sender, RoutedEventArgs e) =>

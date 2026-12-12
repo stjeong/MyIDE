@@ -26,7 +26,7 @@ public partial class MainWindow
         var isSolution = node == solution.Root;
         var project = node.SourceProject;
         if (!isSolution && (project is null || node.SolutionEntryId != project.Id) ||
-            isSolution && action == ProjectAction.Publish)
+            isSolution && action == ProjectAction.Publish || !isSolution && action == ProjectAction.Restore)
             return false;
 
         // Before anything is asked about the projects: whether one is up to date is judged from the

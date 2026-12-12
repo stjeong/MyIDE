@@ -102,6 +102,8 @@ public partial class MainWindow
             files.Add(path);
         var root = WorkspacePath is { } workspace ? (Directory.Exists(workspace) ? workspace : Path.GetDirectoryName(workspace)) : null;
         var csharp = IsCSharp(path);
+        // In C and C++ a use is the name as a word of the code: not in a comment, nor in a string.
+        var cpp = CppEditorSupport.Handles(path);
         var pattern = new Regex($@"(?<![\w]){Regex.Escape(name)}(?![\w])", RegexOptions.CultureInvariant);
         Status.Text = $"\"{name}\"의 사용처를 찾는 중…";
         try
@@ -125,6 +127,13 @@ public partial class MainWindow
                             .DescendantTokens(descendIntoTrivia: false)
                             .Where(found => found.IsKind(SyntaxKind.IdentifierToken) && found.ValueText == name)
                             .Select(found => found.Text.StartsWith('@') ? found.SpanStart + 1 : found.SpanStart).ToHashSet();
+                    }
+                    else if (cpp)
+                    {
+                        identifiers = CppLexer.Read(text)
+                            .Where(found => found.Kind == CppTokenKind.Name && found.Length == name.Length &&
+                                            string.CompareOrdinal(text, found.Start, name, 0, name.Length) == 0)
+                            .Select(found => found.Start).ToHashSet();
                     }
                     var group = root is null ? file : Path.GetRelativePath(root, file);
                     int line = 1, counted = 0;
@@ -171,6 +180,11 @@ public partial class MainWindow
     // "보기" → "도구 창": shows the pane at the bottom with the tab of the menu item in front.
     private void ShowToolWindow(object sender, RoutedEventArgs e)
     {
+        if ((sender as MenuItem)?.Tag is "Breakpoints")
+        {
+            ShowBreakpoints();
+            return;
+        }
         var tab = (sender as MenuItem)?.Tag switch
         {
             "Errors" => ErrorListTab, "Find" => FindResultsTab, "Debug" => DebugTab, _ => BuildOutputTab

@@ -24,6 +24,11 @@ namespace FxDebug
         void Terminate();
         List<StackEntry> StackOf(uint threadId);
         List<Variable> VariablesOf(int entryId);
+        // The members of a value that was told with a Reference: fields, or elements of an array.
+        List<Variable> ChildrenOf(int reference);
+        // A name of the frame, followed by members and indices: "name", "a.b", "items[2].name".
+        // Its Value begins with "<" and ends with ">" when it cannot be told.
+        Variable Evaluate(int entryId, string expression);
     }
 
     // The debugger of a program that runs on the Mono runtime, which is what a .NET program on an
@@ -90,6 +95,9 @@ namespace FxDebug
         private readonly Dictionary<int, LineTable> tables = new Dictionary<int, LineTable>();
         private readonly Dictionary<int, string> methodNames = new Dictionary<int, string>(), typeNames = new Dictionary<int, string>();
         private readonly Dictionary<int, FrameRef> frames = new Dictionary<int, FrameRef>();
+        // The values told with a Reference, for as long as the program stays stopped.
+        private readonly Dictionary<int, Value> told = new Dictionary<int, Value>();
+        private int nextTold = Watched.FirstReference;
         private TcpClient client;
         private Stream stream;
         private int nextPacket, nextFrame, typeLoadRequest, stepRequest, stoppedThread;
@@ -415,6 +423,7 @@ namespace FxDebug
                 stopped = true;
                 stoppedThread = thread;
                 frames.Clear();
+                told.Clear();
             }
             Stopped?.Invoke(reason, (uint)thread, text);
         }
@@ -667,6 +676,7 @@ namespace FxDebug
                     return;
                 stopped = false;
                 frames.Clear();
+                told.Clear();
             }
             Guarded(() => { Request(SetVm, 4, null); return ""; }, "");
         }
@@ -689,6 +699,7 @@ namespace FxDebug
                 stopped = true;
                 stoppedThread = threads.Length > 0 ? (int)threads[0] : 0;
                 frames.Clear();
+                told.Clear();
             }
             Stopped?.Invoke("pause", (uint)stoppedThread, null);
         }
@@ -835,7 +846,7 @@ namespace FxDebug
                 var self = ReadValue(Request(SetFrame, 2, new Writer().Int(frame.Thread).Int(frame.Frame)));
                 if (self.Tag != 0xF0)
                 {
-                    result.Add(new Variable { Name = "this", Value = Show(self), Type = TypeOf(self) });
+                    result.Add(Describe("this", self, 0));
                     AddFields(result, self);
                 }
             }
@@ -891,6 +902,219 @@ namespace FxDebug
             return result;
         }
 
+        private Variable Describe(string name, Value value, int declaredType)
+        {
+            var shown = TypeOf(value);
+            var variable = new Variable
+            {
+                Name = name, Value = Show(value), Type = shown.Length > 0 ? shown : Guarded(() => TypeName(declaredType), "")
+            };
+            var members = value.Tag == 0x11 ? !value.IsEnum && value.Fields.Count > 0
+                : value.Tag is 0x12 or 0x14 or 0x1C or 0x1D && value.Object != 0;
+            if (members)
+            {
+                lock (state)
+                {
+                    variable.Reference = nextTold++;
+                    told[variable.Reference] = value;
+                }
+            }
+            return variable;
+        }
+
+        // The object the method belongs to, the arguments and the local variables of a frame.
+        private List<KeyValuePair<string, Value>> NamedOf(FrameRef frame)
+        {
+            var result = new List<KeyValuePair<string, Value>>();
+            void Add(string name, int position)
+            {
+                try
+                {
+                    result.Add(new KeyValuePair<string, Value>(name,
+                        ReadValue(Request(SetFrame, 1, new Writer().Int(frame.Thread).Int(frame.Frame).Int(1).Int(position)))));
+                }
+                catch (Exception error) when (IsFailure(error))
+                {
+                }
+            }
+            try
+            {
+                var self = ReadValue(Request(SetFrame, 2, new Writer().Int(frame.Thread).Int(frame.Frame)));
+                if (self.Tag != 0xF0)
+                    result.Add(new KeyValuePair<string, Value>("this", self));
+            }
+            catch (Exception error) when (IsFailure(error))
+            {
+            }
+            try
+            {
+                var info = Request(SetMethod, 4, new Writer().Int(frame.Method));
+                info.Int();
+                var count = info.Int();
+                info.Int();
+                info.Int();
+                for (var index = 0; index < count; index++)
+                    info.Int();
+                for (var index = 0; index < count; index++)
+                    Add(info.Text(), -(index + 1));
+            }
+            catch (Exception error) when (IsFailure(error))
+            {
+            }
+            try
+            {
+                var info = Request(SetMethod, 5, new Writer().Int(frame.Method));
+                var scopes = info.Int();
+                for (var index = 0; index < scopes; index++)
+                {
+                    info.Int();
+                    info.Int();
+                }
+                var count = info.Int();
+                for (var index = 0; index < count; index++)
+                    info.Int();
+                var names = new string[count];
+                for (var index = 0; index < count; index++)
+                    names[index] = info.Text();
+                for (var index = 0; index < count; index++)
+                {
+                    var from = info.Int();
+                    var to = info.Int();
+                    if (names[index].Length == 0 || names[index].StartsWith("<", StringComparison.Ordinal) ||
+                        names[index].StartsWith("CS$", StringComparison.Ordinal) || to > 0 && (frame.Offset < from || frame.Offset > to))
+                        continue;
+                    Add(names[index], index);
+                }
+            }
+            catch (Exception error) when (IsFailure(error))
+            {
+            }
+            return result;
+        }
+
+        // The fields a type gives each of its objects, in the order the runtime tells them: id and name.
+        private List<KeyValuePair<int, string>> InstanceFields(int type)
+        {
+            var result = new List<KeyValuePair<int, string>>();
+            var fields = Request(SetType, 3, new Writer().Int(type));
+            var count = fields.Int();
+            for (var index = 0; index < count; index++)
+            {
+                var field = fields.Int();
+                var name = fields.Text();
+                fields.Int();
+                var attributes = fields.Int();
+                if ((attributes & 0x10) != 0)
+                    continue;
+                if (name.StartsWith("<", StringComparison.Ordinal) && name.EndsWith(">k__BackingField", StringComparison.Ordinal))
+                    name = name.Substring(1, name.Length - 17);
+                result.Add(new KeyValuePair<int, string>(field, name));
+            }
+            return result;
+        }
+
+        // The fields of an object, those of its base classes after its own, the fields of a struct,
+        // or the elements of an array.
+        private List<KeyValuePair<string, Value>> MembersOf(Value value)
+        {
+            var result = new List<KeyValuePair<string, Value>>();
+            try
+            {
+                if (value.Tag == 0x11)
+                {
+                    var fields = InstanceFields(value.Class);
+                    for (var index = 0; index < Math.Min(fields.Count, value.Fields.Count); index++)
+                        result.Add(new KeyValuePair<string, Value>(fields[index].Value, value.Fields[index]));
+                }
+                else if (value.Tag is 0x14 or 0x1D && value.Object != 0)
+                {
+                    // Array: its length, the lengths of its dimensions multiplied, then its elements.
+                    var shape = Request(13, 1, new Writer().Int(value.Object));
+                    var rank = shape.Int();
+                    var length = 1;
+                    for (var index = 0; index < rank; index++)
+                    {
+                        length *= shape.Int();
+                        shape.Int();
+                    }
+                    length = Math.Min(length, 500);
+                    if (length > 0)
+                    {
+                        var elements = Request(13, 2, new Writer().Int(value.Object).Int(0).Int(length));
+                        for (var index = 0; index < length; index++)
+                            result.Add(new KeyValuePair<string, Value>("[" + index + "]", ReadValue(elements)));
+                    }
+                }
+                else if (value.Tag is 0x12 or 0x1C && value.Object != 0)
+                {
+                    var type = Request(SetObject, 1, new Writer().Int(value.Object)).Int();
+                    for (var level = 0; type != 0 && level < 30; level++)
+                    {
+                        var info = Request(SetType, 1, new Writer().Int(type));
+                        info.Text();
+                        info.Text();
+                        var full = info.Text();
+                        info.Int();
+                        info.Int();
+                        var parent = info.Int();
+                        if (full == "System.Object" || full == "System.ValueType")
+                            break;
+                        foreach (var field in InstanceFields(type))
+                        {
+                            if (result.FindIndex(pair => pair.Key == field.Value) >= 0)
+                                continue;
+                            try
+                            {
+                                result.Add(new KeyValuePair<string, Value>(field.Value,
+                                    ReadValue(Request(SetObject, 2, new Writer().Int(value.Object).Int(1).Int(field.Key)))));
+                            }
+                            catch (Exception error) when (IsFailure(error))
+                            {
+                            }
+                        }
+                        type = parent;
+                    }
+                }
+            }
+            catch (Exception error) when (IsFailure(error) || error is NotSupportedException)
+            {
+            }
+            return result;
+        }
+
+        public List<Variable> ChildrenOf(int reference)
+        {
+            Value value;
+            lock (state)
+            {
+                if (!connected || !stopped || !told.TryGetValue(reference, out value))
+                    return new List<Variable>();
+            }
+            return MembersOf(value).Select(pair => Describe(pair.Key, pair.Value, 0)).ToList();
+        }
+
+        public Variable Evaluate(int entryId, string expression)
+        {
+            var parts = Watched.Split(expression);
+            if (parts == null)
+                return Watched.Failed(expression, "이름, 멤버(.)와 인덱스([ ])로 된 식만 볼 수 있습니다");
+            FrameRef frame;
+            lock (state)
+            {
+                if (!connected || !stopped || !frames.TryGetValue(entryId, out frame))
+                    return Watched.Failed(expression, "프로그램이 실행 중입니다");
+            }
+            try
+            {
+                return Watched.Find(parts, NamedOf(frame), MembersOf, out var found)
+                    ? Describe(expression, found, 0) : Watched.Failed(expression, "이 위치에 없는 이름입니다");
+            }
+            catch (Exception error) when (IsFailure(error) || error is NotSupportedException)
+            {
+                return Watched.Failed(expression, error.Message);
+            }
+        }
+
         // "this.name" for the fields the class of the object declares itself.
         private void AddFields(List<Variable> result, Value self)
         {
@@ -911,8 +1135,7 @@ namespace FxDebug
                 try
                 {
                     var value = ReadValue(Request(SetObject, 2, new Writer().Int(self.Object).Int(1).Int(field)));
-                    var shown = TypeOf(value);
-                    result.Add(new Variable { Name = "this." + name, Value = Show(value), Type = shown.Length > 0 ? shown : Guarded(() => TypeName(fieldType), "") });
+                    result.Add(Describe("this." + name, value, fieldType));
                 }
                 catch (Exception error) when (IsFailure(error))
                 {
@@ -925,8 +1148,7 @@ namespace FxDebug
             try
             {
                 var value = ReadValue(Request(SetFrame, 1, new Writer().Int(frame.Thread).Int(frame.Frame).Int(1).Int(position)));
-                var shown = TypeOf(value);
-                result.Add(new Variable { Name = name, Value = Show(value), Type = shown.Length > 0 ? shown : Guarded(() => TypeName(type), "") });
+                result.Add(Describe(name, value, type));
             }
             catch (Exception error) when (IsFailure(error))
             {

@@ -17,17 +17,23 @@ public partial class MainWindow
     // path is the file the pane shows, also when the pane holds an older version of it.
     private void AttachEditorKeys(TextEditor editor, string path)
     {
+        TrackPlaces(editor, path);
         editor.PreviewKeyDown += async (_, e) =>
         {
             var modifiers = Keyboard.Modifiers;
+            // Reached only in a detached tab; in the main window the window itself takes the key.
+            if (HandlePlaceKey(e))
+                return;
             if (e.Key == Key.Delete && modifiers == ModifierKeys.None && JoinBlankLine(editor))
                 e.Handled = true;
             else if (e.Key == Key.F12 && modifiers == ModifierKeys.Shift &&
-                     (IsCSharp(path) || PythonEditorSupport.Handles(path) || GoEditorSupport.Handles(path)))
+                     (IsCSharp(path) || PythonEditorSupport.Handles(path) || GoEditorSupport.Handles(path) ||
+                      CppEditorSupport.Handles(path)))
             {
                 e.Handled = true;
                 await FindReferencesAsync(editor, path, IsCSharp(path) ? IsCSharp
-                    : PythonEditorSupport.Handles(path) ? PythonEditorSupport.Handles : GoEditorSupport.Handles);
+                    : PythonEditorSupport.Handles(path) ? PythonEditorSupport.Handles
+                    : GoEditorSupport.Handles(path) ? GoEditorSupport.Handles : CppEditorSupport.Handles);
             }
             else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && IsCSharp(path))
             {
@@ -43,6 +49,18 @@ public partial class MainWindow
             {
                 e.Handled = true;
                 await GoToTextDefinitionAsync(editor, path, GoEditorSupport.Handles, GoNavigation.Find);
+            }
+            else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && CppEditorSupport.Of(editor) is { } cpp)
+            {
+                e.Handled = true;
+                Status.Text = "정의를 찾는 중…";
+                var target = await cpp.FindDefinitionAsync();
+                if (closing)
+                    return;
+                if (target is null)
+                    Status.Text = "정의를 찾을 수 없습니다.";
+                else
+                    await ShowDefinitionAsync(editor, path, target.Path, target.Start, target.Length);
             }
             else if (e.Key == Key.F && modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
             {
@@ -108,6 +126,9 @@ public partial class MainWindow
 
         void Collect(ExplorerNode node)
         {
+            // The headers below "External Dependencies" are no files of the solution.
+            if (node.IsExternal)
+                return;
             if (IsFileNode(node) && seen.Add(node.PathHint!))
                 files.Add((node.PathHint!, node.SourceProject));
             foreach (var child in node.Children)

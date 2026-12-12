@@ -22,6 +22,74 @@ namespace FxDebug
     internal sealed class Variable
     {
         public string Name = "", Value = "", Type = "";
+        // Not 0: it has members, which ChildrenOf tells for this number. Good until the program runs again.
+        public int Reference;
+    }
+
+    // An expression of a watch: a name, then members and indices.
+    internal static class Watched
+    {
+        public const int FirstReference = 0x40000000;
+
+        // "items[2].name" is items, [2], name; null for what is no such expression.
+        public static List<string> Split(string expression)
+        {
+            var parts = new List<string>();
+            var text = (expression ?? "").Trim();
+            var index = 0;
+            while (index < text.Length)
+            {
+                if (text[index] == '.' || text[index] == '-' && index + 1 < text.Length && text[index + 1] == '>')
+                {
+                    if (parts.Count == 0)
+                        return null;
+                    index += text[index] == '.' ? 1 : 2;
+                }
+                else if (text[index] == '[')
+                {
+                    var end = text.IndexOf(']', index);
+                    if (end < 0 || parts.Count == 0)
+                        return null;
+                    parts.Add("[" + text.Substring(index + 1, end - index - 1).Trim() + "]");
+                    index = end + 1;
+                    continue;
+                }
+                else if (parts.Count > 0)
+                    return null;
+                var start = index;
+                while (index < text.Length && (char.IsLetterOrDigit(text[index]) || text[index] == '_' || text[index] == '@'))
+                    index++;
+                if (index == start)
+                    return null;
+                parts.Add(text.Substring(start, index - start));
+            }
+            return parts.Count > 0 ? parts : null;
+        }
+
+        // Follows the parts from the names of a frame down through the members.
+        public static bool Find<T>(List<string> parts, List<KeyValuePair<string, T>> top, Func<T, List<KeyValuePair<string, T>>> members, out T found)
+        {
+            found = default(T);
+            var current = top;
+            for (var index = 0; index < parts.Count; index++)
+            {
+                var at = current.FindIndex(pair => pair.Key == parts[index]);
+                // A field of the object the method belongs to needs no "this." before it.
+                if (at < 0 && index == 0 && top.FindIndex(pair => pair.Key == "this") is var self && self >= 0)
+                {
+                    current = members(top[self].Value);
+                    at = current.FindIndex(pair => pair.Key == parts[index]);
+                }
+                if (at < 0)
+                    return false;
+                found = current[at].Value;
+                if (index + 1 < parts.Count)
+                    current = members(found);
+            }
+            return true;
+        }
+
+        public static Variable Failed(string expression, string why) => new Variable { Name = expression, Value = "<" + why + ">" };
     }
 
     // The debugger itself: starts a .NET Framework program under the debugging interface of the
@@ -88,6 +156,9 @@ namespace FxDebug
         private readonly List<Bound> bound = new List<Bound>();
         private readonly List<uint> threads = new List<uint>();
         private readonly Dictionary<int, StackEntry> entries = new Dictionary<int, StackEntry>();
+        // The values that were told with a Reference, for as long as the program stays stopped.
+        private readonly Dictionary<int, ICorDebugValue> told = new Dictionary<int, ICorDebugValue>();
+        private int nextTold = Watched.FirstReference;
         private readonly ManualResetEvent gone = new ManualResetEvent(false);
         private ICorDebug debug;
         private ICorDebugProcess process;
@@ -242,7 +313,10 @@ namespace FxDebug
         private void Resume()
         {
             lock (gate)
+            {
                 entries.Clear();
+                told.Clear();
+            }
             running = true;
             process?.Continue(0);
         }
@@ -344,7 +418,10 @@ namespace FxDebug
             running = false;
             stoppedThread = thread;
             lock (gate)
+            {
                 entries.Clear();
+                told.Clear();
+            }
             Stopped?.Invoke(reason, thread, text);
         }
 
@@ -425,9 +502,13 @@ namespace FxDebug
             return result;
         }
 
-        public List<Variable> VariablesOf(int entryId)
+        public List<Variable> VariablesOf(int entryId) =>
+            NamedOf(entryId).Select(pair => Describe(pair.Key, pair.Value)).ToList();
+
+        // The arguments and the local variables of a frame, by name.
+        private List<KeyValuePair<string, ICorDebugValue>> NamedOf(int entryId)
         {
-            var result = new List<Variable>();
+            var result = new List<KeyValuePair<string, ICorDebugValue>>();
             StackEntry entry;
             lock (gate)
             {
@@ -442,18 +523,158 @@ namespace FxDebug
                 for (var index = 0; index < names.Count; index++)
                 {
                     if (entry.Frame.GetArgument((uint)index, out var value) == 0)
-                        result.Add(Describe(names[index], value));
+                        result.Add(new KeyValuePair<string, ICorDebugValue>(names[index], value));
                 }
                 foreach (var local in entry.Module.Locals(entry.Token, entry.Offset))
                 {
                     if (entry.Frame.GetLocalVariable((uint)local.Key, out var value) == 0)
-                        result.Add(Describe(local.Value, value));
+                        result.Add(new KeyValuePair<string, ICorDebugValue>(local.Value, value));
                 }
             }
             catch (COMException)
             {
             }
             return result;
+        }
+
+        public List<Variable> ChildrenOf(int reference)
+        {
+            ICorDebugValue value;
+            lock (gate)
+            {
+                if (!told.TryGetValue(reference, out value))
+                    return new List<Variable>();
+            }
+            if (running || exited)
+                return new List<Variable>();
+            return MembersOf(value).Select(pair => Describe(pair.Key, pair.Value)).ToList();
+        }
+
+        public Variable Evaluate(int entryId, string expression)
+        {
+            var parts = Watched.Split(expression);
+            if (parts == null)
+                return Watched.Failed(expression, "이름, 멤버(.)와 인덱스([ ])로 된 식만 볼 수 있습니다");
+            if (running || exited)
+                return Watched.Failed(expression, "프로그램이 실행 중입니다");
+            try
+            {
+                return Watched.Find(parts, NamedOf(entryId), MembersOf, out var found)
+                    ? Describe(expression, found) : Watched.Failed(expression, "이 위치에 없는 이름입니다");
+            }
+            catch (Exception error) when (error is COMException || error is InvalidCastException)
+            {
+                return Watched.Failed(expression, error.Message);
+            }
+        }
+
+        // What is inside the reference or the box, the value itself otherwise; null for a null reference.
+        private static ICorDebugValue Inner(ICorDebugValue value)
+        {
+            for (var depth = 0; value != null && depth < 4; depth++)
+            {
+                if (value is ICorDebugReferenceValue reference)
+                {
+                    if (reference.IsNull(out var isNull) == 0 && isNull != 0 || reference.Dereference(out var target) != 0)
+                        return null;
+                    value = target;
+                }
+                else if (value is ICorDebugBoxValue box)
+                {
+                    box.GetObject(out var inside);
+                    value = (ICorDebugValue)inside;
+                }
+                else
+                    break;
+            }
+            return value;
+        }
+
+        // The fields of an object, those of its base classes after its own, or the elements of an array.
+        private List<KeyValuePair<string, ICorDebugValue>> MembersOf(ICorDebugValue value)
+        {
+            var result = new List<KeyValuePair<string, ICorDebugValue>>();
+            try
+            {
+                value = Inner(value);
+                if (value == null || value is ICorDebugStringValue)
+                    return result;
+                if (value is ICorDebugArrayValue array)
+                {
+                    array.GetCount(out var count);
+                    for (uint index = 0; index < Math.Min(count, 500); index++)
+                    {
+                        array.GetElementAtPosition(index, out var element);
+                        result.Add(new KeyValuePair<string, ICorDebugValue>("[" + index + "]", element));
+                    }
+                    return result;
+                }
+                if (!(value is ICorDebugObjectValue instance))
+                    return result;
+                instance.GetClass(out var type);
+                for (var level = 0; type != null && level < 30; level++)
+                {
+                    type.GetModule(out var module);
+                    type.GetToken(out var token);
+                    var info = InfoOf(module);
+                    if (info == null)
+                        break;
+                    foreach (var field in info.InstanceFields(token))
+                    {
+                        if (instance.GetFieldValue(type, field.Key, out var fieldValue) == 0 && fieldValue != null &&
+                            result.FindIndex(pair => pair.Key == field.Value) < 0)
+                            result.Add(new KeyValuePair<string, ICorDebugValue>(field.Value, fieldValue));
+                    }
+                    // Up to the base class, in whichever module it is.
+                    type = null;
+                    var parent = info.BaseOf(token, out var baseToken);
+                    if (parent == null || parent == "System.Object" || parent == "System.ValueType" || parent == "System.Enum")
+                        break;
+                    if (baseToken != 0)
+                        module.GetClassFromToken(baseToken, out type);
+                    else
+                    {
+                        ModuleInfo[] loaded;
+                        lock (gate)
+                            loaded = modules.ToArray();
+                        foreach (var other in loaded)
+                        {
+                            if (other.FindType(parent, out var found))
+                            {
+                                other.Module.GetClassFromToken(found, out type);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception error) when (error is COMException || error is InvalidCastException)
+            {
+            }
+            return result;
+        }
+
+        private bool HasMembers(ICorDebugValue value)
+        {
+            try
+            {
+                value = Inner(value);
+                if (value == null || value is ICorDebugStringValue)
+                    return false;
+                if (value is ICorDebugArrayValue array)
+                {
+                    array.GetCount(out var count);
+                    return count > 0;
+                }
+                if (!(value is ICorDebugObjectValue instance))
+                    return false;
+                // A number or the like in the shape of an object has a value, not members.
+                return !(value is ICorDebugGenericValue raw && Primitive(raw, TypeOf(instance)) != null);
+            }
+            catch (Exception error) when (error is COMException || error is InvalidCastException)
+            {
+                return false;
+            }
         }
 
         private Variable Describe(string name, ICorDebugValue value)
@@ -463,6 +684,14 @@ namespace FxDebug
             {
                 variable.Value = Format(value, out var type, 0);
                 variable.Type = type;
+                if (HasMembers(value))
+                {
+                    lock (gate)
+                    {
+                        variable.Reference = nextTold++;
+                        told[variable.Reference] = value;
+                    }
+                }
             }
             catch (Exception error) when (error is COMException || error is InvalidCastException)
             {

@@ -12,18 +12,26 @@ internal sealed record GitChange(string FullPath, string RelativePath, string? O
 {
     public string Name => Path.GetFileName(FullPath);
     public string Directory => Path.GetDirectoryName(RelativePath.Replace('/', '\\')) ?? "";
-    public string Section => Staged ? "Staged Changes" : "Changes";
+    // A file git does not follow yet, which has no earlier version, is listed apart from the changes.
+    public string Section => Staged ? "Staged Changes" : Untracked ? "Unversioned" : "Changes";
     // How deep the file sits in the tree of the list.
     public int Depth { get; set; }
     // Past the folder icon of the rows above, so a file name lines up with the directory names beside it.
-    public System.Windows.Thickness Indent => new(Depth * 16 + 18, 0, 0, 0);
+    public System.Windows.Thickness Indent => new(Depth * 16 + 32, 0, 0, 0);
     // The heading of the section in the list, with its number of files.
     public string Group { get; set; } = "";
 }
 
+// A row that only says something, in a section that has no file to show.
+internal sealed record GitNote(string Text, string Group);
+
+// The one row of a section that is folded.
+internal sealed record GitFolded(string Group);
+
 // A directory row in the tree of changes. Name can span several directories that hold nothing else.
-internal sealed record GitFolder(string Name, int Depth, string Section, string Path, string Group)
+internal sealed record GitFolder(string Name, int Depth, string Section, string Path, string Group, bool Folded = false)
 {
+    public string Arrow => Folded ? "▸" : "▾";
     public System.Windows.Thickness Indent => new(Depth * 16, 0, 0, 0);
 }
 

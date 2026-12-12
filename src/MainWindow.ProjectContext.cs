@@ -14,8 +14,10 @@ public partial class MainWindow
 
     private void PlatformChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!updatingPlatformPicker)
-            RefreshEditorSymbols();
+        if (updatingPlatformPicker)
+            return;
+        RefreshEditorSymbols();
+        RefreshStartupChoices();
     }
 
     private void RefreshEditorSymbols(bool force = false)
@@ -36,6 +38,16 @@ public partial class MainWindow
 
     private void ApplyEditorSymbols(EditorTab document)
     {
+        if (CppEditorSupport.Of(document.Editor) is { } cpp)
+        {
+            // The standard and the include directories of the project the file is compiled in.
+            cpp.SetProject(symbolSolution is { Root.PathHint: { } home } opened && document.Project is { } native &&
+                           NativeProject.Is(native.Path) && StringComparer.OrdinalIgnoreCase.Equals(document.SolutionPath, home)
+                ? CppProjectInfo.ReadAsync(native.Path, home,
+                    symbolConfiguration is { } chosen ? opened.GetProjectConfiguration(native.Id, chosen) : null)
+                : null);
+            return;
+        }
         if (document.CSharp is not { } csharp)
             return;
 

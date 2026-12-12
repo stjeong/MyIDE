@@ -23,6 +23,7 @@ public partial class MainWindow
         if (state is not null)
             root.IsExpanded = restoredExpanded.Contains(root.WorkspaceKey);
         RestoreTreeChildren(root, root.Children);
+        HideUnloaded(root);
     }
 
     private void RestoreTreeChildren(ExplorerNode parent, List<ExplorerNode> children)
@@ -219,22 +220,28 @@ public partial class MainWindow
         // In a search of the explorer the menu is that of the node the one shown stands for.
         node = node.Original ?? node;
 
-        // The first item is "새 항목".
-        var item = (MenuItem)header.ContextMenu.Items[1];
+        var entries = header.ContextMenu.Items.OfType<MenuItem>().ToList();
+        MenuItem Entry(string uid) => entries.First(menu => menu.Uid == uid);
+        var item = Entry("OpenFolder");
         var isFile = IsFileNode(node);
         item.Header = isFile ? "Open Containing Folder" : "Open In File Explorer";
         item.Tag = node;
         var isSolution = node == activeSolution?.Root;
-        var copy = (MenuItem)header.ContextMenu.Items[2];
-        copy.Visibility = isFile || isSolution ? Visibility.Visible : Visibility.Collapsed;
-        copy.Tag = isFile || isSolution ? node.PathHint : null;
+        var copy = Entry("CopyPath");
         var isProject = node.SourceProject is { } project && node.SolutionEntryId == project.Id;
+        // Of a project: the path of its project file.
+        var hasPath = (isFile || isSolution || isProject) && node.PathHint is not null;
+        copy.Visibility = hasPath ? Visibility.Visible : Visibility.Collapsed;
+        copy.Tag = hasPath ? node.PathHint : null;
         foreach (var action in header.ContextMenu.Items.OfType<MenuItem>().Where(menu => menu.CommandParameter is string))
         {
             var name = (string)action.CommandParameter;
-            var visible = isProject && !node.IsUnloaded || isSolution && name != nameof(ProjectAction.Publish);
+            // The packages are restored for the solution as a whole.
+            var restoring = name == nameof(ProjectAction.Restore);
+            var visible = isProject && !node.IsUnloaded && !restoring || isSolution && name != nameof(ProjectAction.Publish);
             // The build of the solution is what Ctrl+Shift+Q starts.
-            action.Header = !isSolution ? name : name == "Build" ? "Build Solution (Ctrl + Shift + Q)" : $"{name} Solution";
+            action.Header = restoring ? "Restore NuGet Packages" : !isSolution ? name
+                : name == "Build" ? "Build Solution (Ctrl + Shift + Q)" : $"{name} Solution";
             action.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             action.IsEnabled = projectOperation is null && !renaming;
             action.Tag = visible ? node : null;
@@ -246,6 +253,12 @@ public partial class MainWindow
             load.IsEnabled = projectOperation is null && !renaming;
             load.Tag = visible ? node : null;
         }
+        // The properties of a project whose file this program can edit.
+        var properties = Entry("Properties");
+        var hasProperties = CanEditProperties(node);
+        properties.Visibility = hasProperties ? Visibility.Visible : Visibility.Collapsed;
+        properties.IsEnabled = projectOperation is null && !renaming;
+        properties.Tag = hasProperties ? node : null;
         var startup = header.ContextMenu.Items.OfType<MenuItem>().First(menu => menu.Uid == "SetStartup");
         startup.Visibility = isProject && !node.IsUnloaded ? Visibility.Visible : Visibility.Collapsed;
         startup.IsEnabled = !node.IsStartup;
@@ -265,8 +278,32 @@ public partial class MainWindow
                     ? Visibility.Visible : Visibility.Collapsed;
             }
         }
-        var add = (MenuItem)header.ContextMenu.Items[^1];
+        var add = Entry("AddMenu");
         add.Visibility = isSolution ? Visibility.Visible : Visibility.Collapsed;
+
+        // One menu serves every node. That of the solution has an order of its own: Add, the builds,
+        // then the path and the folder, with a line between the three. That of a project: the
+        // builds, what is done with the project, then the folder.
+        var builds = entries.Where(menu => menu.CommandParameter is "Build" or "Rebuild" or "Clean" or "Restore").ToList();
+        var publish = entries.First(menu => menu.CommandParameter is "Publish");
+        MenuItem[] loads = [startup, Entry("UnloadProject"), Entry("ReloadProject")];
+        MenuItem[] first = [Entry("NewItem"), item, copy];
+        List<object> ordered = isSolution
+            ? [add, new Separator(), .. builds, new Separator(), copy, item,
+               .. entries.Where(menu => menu != add && menu != copy && menu != item && !builds.Contains(menu))]
+            : isProject
+            // An unloaded project has no builds, so no line below them either.
+            // "Properties" is the last, below a line of its own.
+            ? [.. builds, publish, .. node.IsUnloaded ? (object[])[] : [new Separator()], .. loads, copy, new Separator(), item,
+               .. entries.Where(menu => menu != item && menu != copy && menu != publish && menu != properties && !builds.Contains(menu) && !loads.Contains(menu)),
+               .. hasProperties ? [new Separator()] : (object[])[], properties]
+            : [.. first, .. entries.Where(menu => !first.Contains(menu) && menu != add), add];
+        if (!ordered.SequenceEqual(header.ContextMenu.Items.Cast<object>()))
+        {
+            header.ContextMenu.Items.Clear();
+            foreach (var entry in ordered)
+                header.ContextMenu.Items.Add(entry);
+        }
     }
 
     // "Unload project" and "Reload project": what the project holds leaves the tree, or comes back.
@@ -277,8 +314,7 @@ public partial class MainWindow
 
         node.SetUnloaded(menu.Uid == "UnloadProject");
         MarkStartupProject();
-        if (ExplorerFiltered)
-            ApplyExplorerSearch();
+        ApplyExplorerSearch();
         if (!node.IsUnloaded)
             RefreshGitStatus();
         Status.Text = $"{node.Name} · {(node.IsUnloaded ? "unloaded" : "reloaded")}";

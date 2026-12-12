@@ -17,6 +17,8 @@ public sealed class ExplorerNode(string name, string icon, string? pathHint = nu
     // Of a node shown for a search of the explorer: the node of the tree it is a copy of.
     internal ExplorerNode? Original { get; init; }
     internal string? DirectoryPath { get; set; }
+    // "External Dependencies": what is below it does not belong to the solution.
+    internal bool IsExternal { get; init; }
     internal string WorkspaceKey { get; set; } = "";
     public int? ProjectCount { get; internal set; }
     public string DisplayName => IsUnloaded ? $"{Name} (unloaded)"
@@ -75,6 +77,17 @@ public sealed class ExplorerNode(string name, string icon, string? pathHint = nu
     {
         IsLoading = value;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsLoading)));
+    }
+
+    // Left out of the tree by a filter of the Solution Explorer.
+    public bool IsHidden { get; private set; }
+
+    internal void SetHidden(bool value)
+    {
+        if (IsHidden == value)
+            return;
+        IsHidden = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsHidden)));
     }
 
     internal void SetUnloaded(bool value)
@@ -275,10 +288,11 @@ internal static partial class SolutionLoader
                     if (folders.TryAdd(id, folder))
                         currentFolder = folder;
                 }
-                else if (Path.GetExtension(entryPath).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+                else if (Path.GetExtension(entryPath).Equals(".csproj", StringComparison.OrdinalIgnoreCase) ||
+                         NativeProject.Is(entryPath))
                 {
                     var projectPath = Path.GetFullPath(entryPath, directory);
-                    projects.TryAdd(id, new ExplorerNode(name, "C#", projectPath)
+                    projects.TryAdd(id, new ExplorerNode(name, NativeProject.Is(entryPath) ? "C++" : "C#", projectPath)
                     {
                         ProjectKind = ProjectBuild.OutputKind(projectPath),
                         SolutionEntryId = id,
@@ -384,6 +398,31 @@ internal static partial class SolutionLoader
             }
         }
 
+        // The projects below a folder are in the order of their names, not in that of the file.
+        foreach (var folder in folders.Values)
+        {
+            var sorted = new Queue<ExplorerNode>(folder.Children.Where(node => node.SourceProject is not null)
+                .OrderBy(node => node.Name, StringComparer.OrdinalIgnoreCase));
+            for (var index = 0; index < folder.Children.Count && sorted.Count > 0; index++)
+            {
+                if (folder.Children[index].SourceProject is not null)
+                    folder.Children[index] = sorted.Dequeue();
+            }
+        }
+
+        // The folders of the solution, at its top and below another folder, likewise.
+        var solutionFolders = folders.Values.ToHashSet();
+        foreach (var parent in folders.Values.Prepend(root))
+        {
+            var sorted = new Queue<ExplorerNode>(parent.Children.Where(solutionFolders.Contains)
+                .OrderBy(node => node.Name, StringComparer.OrdinalIgnoreCase));
+            for (var index = 0; index < parent.Children.Count && sorted.Count > 0; index++)
+            {
+                if (solutionFolders.Contains(parent.Children[index]))
+                    parent.Children[index] = sorted.Dequeue();
+            }
+        }
+
         SetSolutionFolderPaths(root, directory);
         return projects.Values.ToList();
     }
@@ -404,36 +443,58 @@ internal static partial class SolutionLoader
         if (!File.Exists(projectPath))
             throw new FileNotFoundException($"프로젝트 파일이 없습니다.\n{projectPath}");
 
-        using var outer = await EvaluateAsync(projectPath, solutionPath, null, visualStudioTools, token);
-        var frameworks = outer.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks")
-            .GetString()!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var files = new Dictionary<string, (string LogicalPath, string FullPath)>(StringComparer.OrdinalIgnoreCase);
-        AddItems(outer.RootElement, projectPath, files);
-        foreach (var framework in frameworks.Distinct(StringComparer.OrdinalIgnoreCase))
+        // The filters of a C++ project: folders of the tree that are no directories.
+        NativeProject.FilterSet? filters = null;
+        if (NativeProject.Is(projectPath))
         {
-            using var inner = await EvaluateAsync(projectPath, solutionPath, framework, visualStudioTools, token);
-            AddItems(inner.RootElement, projectPath, files);
+            // A C++ project names its files one by one, so the project file itself tells them.
+            filters = NativeProject.Filters(projectPath);
+            foreach (var file in NativeProject.Files(projectPath, filters))
+                files.TryAdd(file.LogicalPath + "\0" + file.FullPath, file);
+        }
+        else
+        {
+            using var outer = await EvaluateAsync(projectPath, solutionPath, null, visualStudioTools, token);
+            var frameworks = outer.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks")
+                .GetString()!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            AddItems(outer.RootElement, projectPath, files);
+            foreach (var framework in frameworks.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                using var inner = await EvaluateAsync(projectPath, solutionPath, framework, visualStudioTools, token);
+                AddItems(inner.RootElement, projectPath, files);
+            }
         }
 
         var folders = new Dictionary<(ExplorerNode Parent, string Name), ExplorerNode>();
-        foreach (var (logicalPath, fullPath) in files.Values.OrderBy(file => file.LogicalPath, StringComparer.OrdinalIgnoreCase))
+        ExplorerNode FolderOf(IEnumerable<string> parts)
         {
-            var parts = logicalPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
             var parent = project;
-            foreach (var part in parts.SkipLast(1))
+            foreach (var part in parts)
             {
                 var key = (parent, part.ToUpperInvariant());
                 if (!folders.TryGetValue(key, out var folder))
                 {
                     folder = new ExplorerNode(part, "▸")
                     {
-                        DirectoryPath = Path.Combine(parent.DirectoryPath ?? Path.GetDirectoryName(projectPath)!, part)
+                        // A filter has no directory of its own: that of the project stands for it.
+                        DirectoryPath = filters is not null ? Path.GetDirectoryName(projectPath)!
+                            : Path.Combine(parent.DirectoryPath ?? Path.GetDirectoryName(projectPath)!, part)
                     };
                     folders.Add(key, folder);
                     parent.Children.Add(folder);
                 }
                 parent = folder;
             }
+            return parent;
+        }
+        // Every filter is shown, also one that has no file.
+        foreach (var filter in filters?.Names ?? [])
+            FolderOf(filter.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries));
+        foreach (var (logicalPath, fullPath) in files.Values.OrderBy(file => file.LogicalPath, StringComparer.OrdinalIgnoreCase))
+        {
+            var parts = logicalPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+            var parent = FolderOf(parts.SkipLast(1));
             var filename = parts[^1];
             parent.Children.Add(new ExplorerNode(filename,
                 Path.GetExtension(filename).Equals(".cs", StringComparison.OrdinalIgnoreCase) ? "C#" : "·", fullPath)
@@ -442,6 +503,17 @@ internal static partial class SolutionLoader
             });
         }
         SortChildren(project);
+        if (NativeProject.Is(projectPath))
+        {
+            // First in the project, and filled once the headers the sources include are known.
+            var external = new ExplorerNode(CppExternal.Name, "▸")
+            {
+                DirectoryPath = Path.GetDirectoryName(projectPath)!, IsExternal = true
+            };
+            project.Children.Insert(0, external);
+            var named = files.Values.Select(file => file.FullPath).ToList();
+            _ = Task.Run(() => CppExternal.FillAsync(external, projectPath, solutionPath, named), CancellationToken.None);
+        }
     }
 
     private static void SortChildren(ExplorerNode node)
@@ -581,6 +653,8 @@ internal static partial class SolutionLoader
     internal static async Task<string?> TargetPathAsync(string projectPath, string solutionPath,
         BuildConfiguration? configuration, CancellationToken token)
     {
+        if (NativeProject.Is(projectPath))
+            return await NativeProject.TargetPathAsync(projectPath, solutionPath, configuration, token);
         try
         {
             var tools = await FindVisualStudioToolsAsync(token);
@@ -620,6 +694,7 @@ internal static partial class SolutionLoader
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        ProjectBuild.LeaveDeveloperPrompt(start);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         var solutionDir = Path.GetDirectoryName(solutionPath)!.TrimEnd('\\', '/') + "/";

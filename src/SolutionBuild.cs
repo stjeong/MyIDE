@@ -22,6 +22,22 @@ internal static partial class SolutionBuild
                 .Select(node => node.Name);
             log($"Unloaded 프로젝트 제외: {string.Join(", ", names)}");
         }
+        if (action == ProjectAction.Restore)
+        {
+            // As a build of the solution restores them, before it builds.
+            var tools = await SolutionLoader.FindVisualStudioToolsAsync(token);
+            var restorePath = await WithoutProjectsAsync(solutionPath, excluded, token);
+            try
+            {
+                return await ProjectBuild.RunCommandAsync(ProjectAction.Build, restorePath, solutionPath, configuration,
+                    useMsBuild: true, tools, log, token, target: "Restore", restore: false);
+            }
+            finally
+            {
+                if (restorePath != solutionPath)
+                    File.Delete(restorePath);
+            }
+        }
         if (solution is not null && action is ProjectAction.Build or ProjectAction.Rebuild)
         {
             var (units, reason) = await PlanAsync(solution, solutionPath, excluded, token);

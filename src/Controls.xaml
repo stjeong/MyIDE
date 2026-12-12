@@ -1,7 +1,8 @@
 <!-- Looks of the standard controls. Windows draws them light regardless of the application's colors,
      so each one used here gets a template that takes its colors from the theme resources. -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
     <Style TargetType="Button">
         <Setter Property="Foreground" Value="{DynamicResource BrushEDF0F6}"/>
         <Setter Property="Background" Value="{DynamicResource BrushControl}"/>
@@ -315,6 +316,11 @@
     </Style>
 
     <Style TargetType="ScrollBar">
+        <!-- The track makes the thumb no shorter than half of these: 40, enough to take hold of. -->
+        <Style.Resources>
+            <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">80</sys:Double>
+            <sys:Double x:Key="{x:Static SystemParameters.HorizontalScrollBarButtonWidthKey}">80</sys:Double>
+        </Style.Resources>
         <Setter Property="Width" Value="13"/>
         <Setter Property="MinWidth" Value="13"/>
         <Setter Property="Template">

@@ -29,6 +29,9 @@ internal static class Breakpoints
     // The file whose breakpoints are different now.
     public static event Action<string>? Changed;
 
+    // The breakpoints are not what they were: one was set, changed or taken out, or others were read.
+    public static event Action? ListChanged;
+
     public static IReadOnlyList<Breakpoint> Of(string path) => Files.TryGetValue(path, out var list) ? list : [];
 
     public static IReadOnlyDictionary<string, List<Breakpoint>> All => Files;
@@ -60,6 +63,41 @@ internal static class Breakpoints
             or NotSupportedException)
         {
             Trace.TraceWarning("Could not read the breakpoints: {0}", error.Message);
+        }
+        finally
+        {
+            // The editors that are open already show what was read.
+            Editors.RemoveAll(reference => !reference.TryGetTarget(out _));
+            foreach (var reference in Editors.ToArray())
+            {
+                if (reference.TryGetTarget(out var editor))
+                    editor.Reload();
+            }
+            ListChanged?.Invoke();
+        }
+    }
+
+    // Takes one out, from outside the editor of its file, which then shows it no longer.
+    public static void Remove(string path, int line)
+    {
+        Set(path, Of(path).Where(item => item.Line != line).ToList());
+        ReloadEditors();
+    }
+
+    public static void RemoveAll()
+    {
+        foreach (var path in Files.Keys.ToArray())
+            Set(path, []);
+        ReloadEditors();
+    }
+
+    private static void ReloadEditors()
+    {
+        Editors.RemoveAll(reference => !reference.TryGetTarget(out _));
+        foreach (var reference in Editors.ToArray())
+        {
+            if (reference.TryGetTarget(out var editor))
+                editor.Reload();
         }
     }
 
@@ -96,6 +134,7 @@ internal static class Breakpoints
             Files[path] = list;
         Save();
         Changed?.Invoke(path);
+        ListChanged?.Invoke();
     }
 
     public static void SetCurrent((string Path, int Line)? current)
@@ -119,11 +158,15 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
 {
     private static readonly Brush DotBrush = Frozen(Color.FromRgb(0xDB, 0x5C, 0x5C));
     private static readonly Brush LineBrush = Frozen(Color.FromArgb(0x48, 0xC7, 0x54, 0x50));
+    private static readonly Brush ArrowBrush = Frozen(Color.FromRgb(0xF2, 0xC8, 0x2E));
+    private static readonly Pen ArrowPen = FrozenPen(Color.FromRgb(0x4A, 0x3B, 0x00));
     private static readonly Brush CurrentBrush = Frozen(Color.FromArgb(0x78, 0x2B, 0x6C, 0xB0));
 
     private sealed class Mark(TextAnchor anchor, string? condition)
     {
-        public TextAnchor Anchor { get; } = anchor;
+        public TextAnchor Anchor { get; set; } = anchor;
+        // The line it was in before the last change of the text.
+        public int Line { get; set; } = anchor.Line;
         public string? Condition { get; set; } = condition;
     }
 
@@ -158,6 +201,12 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
         {
             var same = editor.Document.LineCount == lineCount && marks.TrueForAll(mark => !mark.Anchor.IsDeleted);
             lineCount = editor.Document.LineCount;
+            // The text its line was in is gone, as when the whole file is read again after it
+            // changed on disk: the breakpoint stays, at the line of that number.
+            foreach (var mark in marks.Where(mark => mark.Anchor.IsDeleted))
+                mark.Anchor = CreateAnchor(Math.Clamp(mark.Line, 1, lineCount));
+            foreach (var mark in marks)
+                mark.Line = mark.Anchor.Line;
             if (marks.Count > 0 && !same)
                 Publish();
         };
@@ -296,6 +345,26 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
         return window.ShowDialog() == true ? box.Text.Trim() : null;
     }
 
+    // Takes the breakpoints of the file as they are kept now, after those of another solution or
+    // project were read.
+    public void Reload()
+    {
+        marks.Clear();
+        foreach (var item in Breakpoints.Of(path))
+        {
+            if (item.Line <= editor.Document.LineCount)
+                marks.Add(new Mark(CreateAnchor(item.Line), item.Condition));
+        }
+        Redraw();
+    }
+
+    private static Pen FrozenPen(Color color)
+    {
+        var pen = new Pen(new SolidColorBrush(color), 1) { LineJoin = PenLineJoin.Round };
+        pen.Freeze();
+        return pen;
+    }
+
     private void Publish()
     {
         marks.RemoveAll(mark => mark.Anchor.IsDeleted);
@@ -369,6 +438,30 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
                     var text = new FormattedText(number.ToString(CultureInfo.CurrentCulture), CultureInfo.CurrentCulture,
                         FlowDirection.LeftToRight, face, size, foreground, dpi);
                     drawingContext.DrawText(text, new Point(RenderSize.Width - text.Width, top));
+                }
+                // The line the debugged program is stopped at: a yellow arrow, over the dot or the
+                // number, that points at it.
+                if (Breakpoints.Current is { } current && current.Line == number &&
+                    StringComparer.OrdinalIgnoreCase.Equals(current.Path, owner.path))
+                {
+                    var middle = top + view.DefaultLineHeight / 2;
+                    var width = Math.Min(Math.Max(size, 10), RenderSize.Width);
+                    var (left, right) = (RenderSize.Width - width, RenderSize.Width - 1);
+                    var (shaft, head) = (size * 0.16, size * 0.36);
+                    var neck = right - head * 1.1;
+                    var arrow = new StreamGeometry();
+                    using (var context = arrow.Open())
+                    {
+                        context.BeginFigure(new Point(left, middle - shaft), isFilled: true, isClosed: true);
+                        context.LineTo(new Point(neck, middle - shaft), true, true);
+                        context.LineTo(new Point(neck, middle - head), true, true);
+                        context.LineTo(new Point(right, middle), true, true);
+                        context.LineTo(new Point(neck, middle + head), true, true);
+                        context.LineTo(new Point(neck, middle + shaft), true, true);
+                        context.LineTo(new Point(left, middle + shaft), true, true);
+                    }
+                    arrow.Freeze();
+                    drawingContext.DrawGeometry(ArrowBrush, ArrowPen, arrow);
                 }
             }
         }

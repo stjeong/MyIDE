@@ -73,15 +73,20 @@ internal static class GoNavigation
             if (ImportOf(receiver) is { } imported)
             {
                 var folder = DirectoryOf(imported);
-                if (folder is null)
-                    return null;
-                foreach (var file in files.Where(file => Same(Path.GetDirectoryName(file), folder)))
+                // What the package declares itself, then anything of the name in it.
+                foreach (var members in folder is null ? [] : new[] { false, true })
                 {
-                    if (read(file) is { } content && Declared(content, false) is { } offset)
-                        return new PythonNavigation.Target(file, offset, name.Length);
+                    foreach (var file in files.Where(file => Same(Path.GetDirectoryName(file), folder)))
+                    {
+                        if (read(file) is { } content && Declared(content, members) is { } offset)
+                            return new PythonNavigation.Target(file, offset, name.Length);
+                    }
                 }
-                return null;
+                // Where the package is cannot be told, or it does not have the name: the whole
+                // project is searched below.
             }
+            else
+            {
 
             // A method or a field: of the type of what it is taken from, where that can be told.
             var type = TypeOf(receiver);
@@ -92,6 +97,16 @@ internal static class GoNavigation
                     if (Member(content, known) is { } offset)
                         return new PythonNavigation.Target(file, offset, name.Length);
                 }
+            }
+            // The type may be of another package: its members anywhere in the project.
+            if (type is not null)
+            {
+                foreach (var file in files.Where(file => !Same(Path.GetDirectoryName(file), directory)))
+                {
+                    if (read(file) is { } content && content.Contains(name, StringComparison.Ordinal) && Member(content, type) is { } offset)
+                        return new PythonNavigation.Target(file, offset, name.Length);
+                }
+            }
             }
         }
         else
@@ -214,8 +229,27 @@ internal static class GoNavigation
             return null;
         }
 
-        // The directory of a package of the project: the import path below the module of go.mod.
-        string? DirectoryOf(string importPath)
+        // The directory of a package of the project: the import path below the module of go.mod, or
+        // else, for a package of another module of the project, the directory with Go files whose
+        // path ends with the most of the import path.
+        string? DirectoryOf(string importPath) => ModuleDirectoryOf(importPath) ?? EndingWith(importPath);
+
+        string? EndingWith(string importPath)
+        {
+            var folders = files.Select(Path.GetDirectoryName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var parts = importPath.Split('/');
+            for (var skip = 0; skip < parts.Length; skip++)
+            {
+                var tail = Path.DirectorySeparatorChar + string.Join(Path.DirectorySeparatorChar, parts.Skip(skip));
+                var found = folders.Where(folder => folder.EndsWith(tail, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(folder => folder.Length).FirstOrDefault();
+                if (found is not null)
+                    return found;
+            }
+            return null;
+        }
+
+        string? ModuleDirectoryOf(string importPath)
         {
             for (var above = directory; above is not null; above = Path.GetDirectoryName(above))
             {
