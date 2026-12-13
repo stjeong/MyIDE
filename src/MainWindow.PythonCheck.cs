@@ -63,7 +63,7 @@ public partial class MainWindow
         // The Python of the configuration in use; without one, the python of the PATH.
         var stored = RunConfigurations.Read(root);
         var configuration = stored.Items.FirstOrDefault(item => item.Name.Length > 0 && item.Name == stored.Selected);
-        var python = ResolveInterpreter(configuration?.Interpreter ?? "", root);
+        var python = LocalTool(project, configuration, RunEnvironments.Read(root).Current);
 
         using var operation = new CancellationTokenSource();
         projectOperation = operation;

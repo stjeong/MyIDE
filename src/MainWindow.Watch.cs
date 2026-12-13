@@ -14,17 +14,90 @@ namespace MyIDE;
 internal sealed class DebugNode : INotifyPropertyChanged
 {
     private readonly Func<DebugVariable, Task<IReadOnlyList<DebugVariable>>>? children;
+    private readonly Func<DebugVariable, string, Task<(DebugVariable? Changed, string? Error)>>? set;
     private DebugVariable variable;
-    private bool expanded, loaded;
+    private bool expanded, loaded, editing;
+    private string editText = "";
 
-    public DebugNode(DebugVariable variable, Func<DebugVariable, Task<IReadOnlyList<DebugVariable>>>? children, bool isWatch = false)
+    public DebugNode(DebugVariable variable, Func<DebugVariable, Task<IReadOnlyList<DebugVariable>>>? children, bool isWatch = false,
+        Func<DebugVariable, string, Task<(DebugVariable? Changed, string? Error)>>? set = null)
     {
         this.variable = variable;
         this.children = children;
+        // A watch is an expression, not a variable; what is below it can be changed.
+        this.set = isWatch ? null : set;
+        below = set;
         IsWatch = isWatch;
-        // Something below it, so that it can be opened; what is really there comes when it is.
+        ShowPlaceholder();
+    }
+
+    private readonly Func<DebugVariable, string, Task<(DebugVariable? Changed, string? Error)>>? below;
+
+    // Something below it, so that it can be opened; what is really there comes when it is.
+    private void ShowPlaceholder()
+    {
+        Children.Clear();
         if (variable.Expandable && children is not null)
             Children.Add(new DebugNode(new DebugVariable("…", "", ""), null));
+    }
+
+    public bool CanEdit => set is not null;
+    public bool HasMembers => variable.Expandable;
+
+    // While its value is being written anew: a box takes the place of the value.
+    public bool IsEditing
+    {
+        get => editing;
+        set
+        {
+            if (editing == value)
+                return;
+            editing = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsEditing)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsShown)));
+        }
+    }
+
+    public bool IsShown => !editing;
+
+    public string EditText
+    {
+        get => editText;
+        set
+        {
+            editText = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditText)));
+        }
+    }
+
+    public void BeginEdit()
+    {
+        if (!CanEdit)
+            return;
+        EditText = variable.Value;
+        IsEditing = true;
+    }
+
+    // Null when the value is changed, else why it is not.
+    public async Task<string?> CommitAsync()
+    {
+        if (!editing || set is null)
+            return null;
+        IsEditing = false;
+        if (editText == variable.Value)
+            return null;
+        var (changed, error) = await set(variable, editText.Trim());
+        if (changed is null)
+            return error ?? "값을 바꾸지 못했습니다.";
+        variable = changed;
+        foreach (var name in new[] { nameof(Value), nameof(Separator), nameof(TypeNote), nameof(HasMembers) })
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        // What was below it is of the old value.
+        loaded = false;
+        ShowPlaceholder();
+        if (expanded)
+            _ = LoadAsync();
+        return null;
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -59,7 +132,7 @@ internal sealed class DebugNode : INotifyPropertyChanged
         var items = await children(variable);
         Children.Clear();
         foreach (var item in items)
-            Children.Add(new DebugNode(item, children));
+            Children.Add(new DebugNode(item, children, set: below));
         if (items.Count == 0)
             Children.Add(new DebugNode(new DebugVariable("(없음)", "", ""), null));
     }
@@ -117,7 +190,8 @@ public partial class MainWindow
     // The variables of the frame as a tree.
     private void ShowDebugVariables(DebugFrame frame, IDebugSession session) =>
         DebugVariables.ItemsSource = frame.Variables.Select(variable =>
-            new DebugNode(variable, item => session.ChildrenAsync(item, frame))).ToList();
+            new DebugNode(variable, item => session.ChildrenAsync(item, frame),
+                set: (item, value) => session.SetValueAsync(item, frame, value))).ToList();
 
     // The watches with their values in the frame that is chosen; without values while nothing is stopped.
     private async Task ShowWatchesAsync()
@@ -132,7 +206,8 @@ public partial class MainWindow
         {
             var value = session is not null && frame is not null
                 ? await session.EvaluateAsync(expression, frame) : new DebugVariable(expression, "", "");
-            rows.Add(new DebugNode(value, session is null || frame is null ? null : item => session.ChildrenAsync(item, frame), isWatch: true));
+            rows.Add(new DebugNode(value, session is null || frame is null ? null : item => session.ChildrenAsync(item, frame), isWatch: true,
+                set: session is null || frame is null ? null : (item, text) => session.SetValueAsync(item, frame, text)));
         }
         // Another stop, frame or list of watches came meanwhile: that one shows.
         if (closing || !ReferenceEquals(session, debugger) || !asked.SequenceEqual(watches) ||
@@ -179,8 +254,73 @@ public partial class MainWindow
             RemoveWatch(node);
     }
 
+    // F2 on a variable, or a double click on one that has nothing below it, lets its value be written anew.
+    private void DebugTreeKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F2 && e.OriginalSource is not TextBox && (sender as TreeView)?.SelectedItem is DebugNode { CanEdit: true } node)
+        {
+            e.Handled = true;
+            node.BeginEdit();
+        }
+    }
+
+    private void DebugTreeDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source && source is not TextBox &&
+            (source as FrameworkElement ?? (source as FrameworkContentElement)?.Parent as FrameworkElement)?.DataContext
+                is DebugNode { CanEdit: true, HasMembers: false, IsEditing: false } node)
+        {
+            e.Handled = true;
+            node.BeginEdit();
+        }
+    }
+
+    // The box of a value being written comes into view: the keys go to it, with all of it selected.
+    private void ValueBoxShown(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is TextBox { IsVisible: true } box)
+            Dispatcher.BeginInvoke(() =>
+            {
+                box.Focus();
+                box.SelectAll();
+            }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private async void ValueBoxKeyDown(object sender, KeyEventArgs e)
+    {
+        if ((sender as TextBox)?.DataContext is not DebugNode node)
+            return;
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            node.IsEditing = false;
+        }
+        else if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            node.EditText = ((TextBox)sender).Text;
+            if (await node.CommitAsync() is { } error && !closing)
+            {
+                Status.Text = $"값을 바꾸지 못했습니다: {error}";
+                MessageBox.Show(this, error, $"{node.Name} 값 바꾸기", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else if (!closing)
+                // A watch may be of what was changed.
+                _ = ShowWatchesAsync();
+        }
+    }
+
+    private void ValueBoxLostFocus(object sender, RoutedEventArgs e)
+    {
+        if ((sender as TextBox)?.DataContext is DebugNode node)
+            node.IsEditing = false;
+    }
+
     private void WatchTreeKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.OriginalSource is TextBox)
+            return;
+        DebugTreeKeyDown(sender, e);
         if (e.Key == Key.Delete && DebugWatches.SelectedItem is DebugNode node)
         {
             e.Handled = true;

@@ -10,8 +10,10 @@ namespace MyIDE;
 
 // Reference: the number a debug adapter asks for its members by; Expression: what the Python helper
 // evaluates to get it. Expandable: it has members to show below it.
+// Container: the number of what it is a variable of, a scope or another variable, which a debug
+// adapter needs to change it.
 internal sealed record DebugVariable(string Name, string Value, string Type, int Reference = 0, string? Expression = null,
-    bool Expandable = false)
+    bool Expandable = false, int Container = 0)
 {
     public string TypeNote => $"    ({Type})";
 }
@@ -34,18 +36,38 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
     private StreamWriter? writer;
     private int processId;
     private bool ended;
+    // The program runs where this computer's own address is not reached, as in WSL: the helper
+    // listens there, on a port that is reached from here, instead of connecting back.
+    private readonly bool remote;
+    private readonly int remotePort;
+    private Process? host;
 
-    public PythonDebugger()
+    // The names of files there, of those here, and back.
+    public Func<string, string> ToRemote { get; set; } = path => path;
+    public Func<string, string> ToLocal { get; set; } = path => path;
+
+    public PythonDebugger(bool remote = false)
     {
+        this.remote = remote;
         var directory = Path.Combine(Path.GetTempPath(), "MyIDE");
         Directory.CreateDirectory(directory);
         helper = Path.Combine(directory, "myide_debug.py");
         File.WriteAllText(helper, HelperScript, new UTF8Encoding(false));
         listener.Start(1);
+        if (remote)
+        {
+            // A port that is free here; nothing listens on it here afterwards.
+            remotePort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+        }
     }
 
     // What goes between the interpreter and the script on the command line.
     public string CommandPrefix => $"\"{helper}\" {((IPEndPoint)listener.LocalEndpoint).Port} ";
+
+    // The helper, and what it is given before the script where the program runs elsewhere.
+    public string Helper => helper;
+    public string RemoteArgument => $"listen:{remotePort}";
 
     public const string TokenVariable = "MYIDE_DEBUG_TOKEN";
 
@@ -63,14 +85,38 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
     // console: the window the program runs in. Events are raised on the thread that calls this.
     public async void Attach(Process console)
     {
+        host = console;
         try
         {
-            var accept = listener.AcceptTcpClientAsync(cancel.Token).AsTask();
-            var exit = console.WaitForExitAsync(cancel.Token);
-            if (await Task.WhenAny(accept, exit) != accept)
-                return;
-            client = await accept;
-            listener.Stop();
+            if (remote)
+            {
+                // The helper takes a moment to listen.
+                for (var attempt = 0; client is null; attempt++)
+                {
+                    if (console.HasExited || attempt > 200)
+                        return;
+                    var candidate = new TcpClient();
+                    try
+                    {
+                        await candidate.ConnectAsync(IPAddress.Loopback, remotePort, cancel.Token);
+                        client = candidate;
+                    }
+                    catch (SocketException)
+                    {
+                        candidate.Dispose();
+                        await Task.Delay(150, cancel.Token);
+                    }
+                }
+            }
+            else
+            {
+                var accept = listener.AcceptTcpClientAsync(cancel.Token).AsTask();
+                var exit = console.WaitForExitAsync(cancel.Token);
+                if (await Task.WhenAny(accept, exit) != accept)
+                    return;
+                client = await accept;
+                listener.Stop();
+            }
             var stream = client.GetStream();
             var reader = new StreamReader(stream, new UTF8Encoding(false));
             writer = new StreamWriter(stream, new UTF8Encoding(false)) { NewLine = "\n", AutoFlush = true };
@@ -102,7 +148,7 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
                 if (root.GetProperty("event").GetString() != "stopped")
                     continue;
                 var frames = root.GetProperty("stack").EnumerateArray().Select((frame, index) => new DebugFrame(
-                    frame.GetProperty("file").GetString() ?? "", frame.GetProperty("line").GetInt32(),
+                    ToLocal(frame.GetProperty("file").GetString() ?? ""), frame.GetProperty("line").GetInt32(),
                     frame.GetProperty("name").GetString() ?? "",
                     [.. frame.GetProperty("locals").EnumerateArray().Select(VariableOf)], index)).ToList();
                 IsStopped = true;
@@ -134,14 +180,15 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
             Expandable: item.GetArrayLength() > 3 && item[3].ValueKind == JsonValueKind.True);
     }
 
-    private async Task<JsonElement?> AskAsync(string expression, DebugFrame frame, bool children)
+    // assign: an expression whose value the first one is given, before it is told.
+    private async Task<JsonElement?> AskAsync(string expression, DebugFrame frame, bool children, string? assign = null)
     {
         if (!IsStopped || ended || writer is null)
             return null;
         var id = ++nextAsked;
         var answer = new TaskCompletionSource<JsonElement>();
         asked[id] = answer;
-        Send(new { cmd = "eval", id, frame = frame.Id, expr = expression, children });
+        Send(new { cmd = "eval", id, frame = frame.Id, expr = expression, children, assign });
         // No answer when the program goes on or ends meanwhile.
         return await Task.WhenAny(answer.Task, Task.Delay(10000)) == answer.Task ? await answer.Task : null;
     }
@@ -152,6 +199,21 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
             !reply.TryGetProperty("items", out var items))
             return [];
         return [.. items.EnumerateArray().Select(VariableOf)];
+    }
+
+    public async Task<(DebugVariable? Changed, string? Error)> SetValueAsync(DebugVariable variable, DebugFrame frame, string value)
+    {
+        if (variable.Expression is not { } expression)
+            return (null, "바꿀 수 없는 값입니다.");
+        if (await AskAsync(expression, frame, children: false, value) is not { } reply)
+            return (null, "프로그램이 멈춰 있지 않습니다.");
+        if (reply.TryGetProperty("error", out var error))
+            return (null, error.GetString());
+        return (variable with
+        {
+            Value = reply.GetProperty("value").GetString() ?? "", Type = reply.GetProperty("type").GetString() ?? "",
+            Expandable = reply.GetProperty("members").ValueKind == JsonValueKind.True
+        }, null);
     }
 
     public async Task<DebugVariable> EvaluateAsync(string expression, DebugFrame frame)
@@ -167,7 +229,7 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
     private void BreakpointsChanged(string file) => SendBreakpoints(file, Breakpoints.Of(file));
 
     private void SendBreakpoints(string file, IEnumerable<Breakpoint> breakpoints) =>
-        Send(new { cmd = "breaks", file, lines = breakpoints.Select(item => new object?[] { item.Line, item.Condition }).ToArray() });
+        Send(new { cmd = "breaks", file = ToRemote(file), lines = breakpoints.Select(item => new object?[] { item.Line, item.Condition }).ToArray() });
 
     private void Send(object message)
     {
@@ -202,7 +264,20 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
     {
         if (ended)
             return;
-        if (processId != 0)
+        if (remote)
+        {
+            // The number of the process is one of the other system: its window is what is ended.
+            try
+            {
+                if (host is { HasExited: false })
+                    host.Kill(true);
+            }
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+            {
+                // Already gone.
+            }
+        }
+        else if (processId != 0)
         {
             try
             {
@@ -319,6 +394,23 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
                 try:
                     frame = self.frames[int(message.get("frame") or 0)]
                     expression = message.get("expr") or ""
+                    if message.get("assign") is not None:
+                        given = eval(message.get("assign"), frame.f_globals, frame.f_locals)
+                        if expression.isidentifier():
+                            if expression in frame.f_locals or expression not in frame.f_globals:
+                                frame.f_locals[expression] = given
+                                try:
+                                    # Before Python 3.13 the locals of a function are a copy that has to be written back.
+                                    import ctypes
+                                    ctypes.pythonapi.PyFrame_LocalsToFast(ctypes.py_object(frame), ctypes.c_int(0))
+                                except BaseException:
+                                    pass
+                            else:
+                                frame.f_globals[expression] = given
+                        else:
+                            scope = dict(frame.f_locals)
+                            scope["__myide_given"] = given
+                            exec(expression + " = __myide_given", frame.f_globals, scope)
                     value = eval(expression, frame.f_globals, frame.f_locals)
                     if message.get("children"):
                         reply["items"] = [[name, text_of(item), type(item).__name__, has_members(item), path]
@@ -412,9 +504,17 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
 
 
         def main():
-            port = int(sys.argv[1])
             script = os.path.abspath(sys.argv[2])
-            connection = socket.create_connection(("127.0.0.1", port))
+            if sys.argv[1].startswith("listen:"):
+                # Where the IDE cannot be reached, as from WSL, it comes here instead.
+                server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                server.bind(("127.0.0.1", int(sys.argv[1][7:])))
+                server.listen(1)
+                connection, _ = server.accept()
+                server.close()
+            else:
+                connection = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
             debugger = Debugger(connection.makefile("rb"), connection.makefile("wb"))
             debugger.send({"event": "hello", "pid": os.getpid(), "token": os.environ.pop("MYIDE_DEBUG_TOKEN", "")})
             threading.Thread(target=debugger.read, daemon=True).start()

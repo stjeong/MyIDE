@@ -242,6 +242,19 @@ namespace FxDebug
                             }).ToArray()
                     });
                     break;
+                case "setVariable":
+                {
+                    var changed = Engine.SetValue(Number(arguments, "variablesReference"), Text(arguments, "name"), Text(arguments, "value"));
+                    if (changed.Value != null && changed.Value.StartsWith("<", StringComparison.Ordinal) &&
+                        changed.Value.EndsWith(">", StringComparison.Ordinal))
+                        Respond(request, null, changed.Value.Substring(1, changed.Value.Length - 2));
+                    else
+                        Respond(request, new Dictionary<string, object>
+                        {
+                            ["value"] = changed.Value, ["type"] = changed.Type, ["variablesReference"] = changed.Reference
+                        });
+                    break;
+                }
                 case "evaluate":
                 {
                     var seen = Engine.Evaluate(Number(arguments, "frameId"), Text(arguments, "expression"));

@@ -29,6 +29,10 @@ namespace FxDebug
         // A name of the frame, followed by members and indices: "name", "a.b", "items[2].name".
         // Its Value begins with "<" and ends with ">" when it cannot be told.
         Variable Evaluate(int entryId, string expression);
+        // Gives the variable of that name a new value, written as it is shown. container: the frame,
+        // or the Reference of the value it is a member of. The variable as it is afterwards; its
+        // Value begins with "<" and ends with ">" when it could not be changed.
+        Variable SetValue(int container, string name, string value);
     }
 
     // The debugger of a program that runs on the Mono runtime, which is what a .NET program on an
@@ -1092,6 +1096,9 @@ namespace FxDebug
             }
             return MembersOf(value).Select(pair => Describe(pair.Key, pair.Value, 0)).ToList();
         }
+
+        public Variable SetValue(int container, string name, string value) =>
+            Watched.Failed(name, "이 디버거에서는 값을 바꿀 수 없습니다");
 
         public Variable Evaluate(int entryId, string expression)
         {

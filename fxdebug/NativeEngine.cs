@@ -715,6 +715,53 @@ namespace FxDebug
             return result;
         }
 
+        // The value is a C++ expression, as the variable is: "5", "x + 1", "0x10", "true".
+        public Variable SetValue(int container, string name, string value)
+        {
+            Variable found = null;
+            var text = (value ?? "").Trim();
+            if (text.Length == 0 || text.IndexOfAny(new[] { '\r', '\n', ';' }) >= 0)
+                return Watched.Failed(name, "쓸 수 없는 값입니다");
+            Post(() =>
+            {
+                (int Thread, int Frame) entry;
+                string target;
+                lock (gate)
+                {
+                    if (container >= Watched.FirstReference)
+                    {
+                        if (!told.TryGetValue(container, out var owner))
+                            return;
+                        entry = (owner.Thread, owner.Frame);
+                        target = name.StartsWith("[", StringComparison.Ordinal) ? "(" + owner.Expression + ")" + name
+                            : "(" + owner.Expression + ")" + (owner.Type.TrimEnd().EndsWith("*", StringComparison.Ordinal) ? "->" : ".") + name;
+                    }
+                    else if (entries.TryGetValue(container, out entry))
+                        target = name;
+                    else
+                        return;
+                }
+                Run("~" + entry.Thread + "s");
+                Run(".frame 0n" + entry.Frame);
+                var before = Look(entry, target, name).Value;
+                // dx knows the containers of the library and true and false; "??" is the plain C++ of the debugger.
+                var answer = Run("dx (" + target + ") = (" + text + ")").Trim();
+                if (answer.StartsWith("Error", StringComparison.OrdinalIgnoreCase))
+                {
+                    var plain = Regex.Replace(Regex.Replace(text, @"\btrue\b", "1"), @"\bfalse\b", "0");
+                    var second = Run("?? (" + target + ") = (" + plain + ")").Trim();
+                    if (!Regex.IsMatch(second, @"error|Couldn't|cannot|Bad |Syntax|Memory access|Typecast|not found", RegexOptions.IgnoreCase))
+                        answer = second;
+                }
+                var failed = Regex.IsMatch(answer, @"^Error|Couldn't|cannot|Bad |Syntax|Memory access|Typecast|not found", RegexOptions.IgnoreCase);
+                found = failed ? Watched.Failed(name, answer.Split('\n')[0].Trim()) : Look(entry, target, name);
+                // An element a visualizer shows, as of a std::vector, is a copy: writing to it changes nothing.
+                if (!failed && found.Value == before && text != before)
+                    found = Watched.Failed(name, "값이 바뀌지 않았습니다. 디버거가 만들어 보여 주는 항목(컨테이너의 요소 등)은 바꿀 수 없습니다");
+            }, query: true).Done.Wait(20000);
+            return found ?? Watched.Failed(name, "프로그램이 실행 중입니다");
+        }
+
         public Variable Evaluate(int entryId, string expression)
         {
             Variable found = null;
@@ -731,6 +778,16 @@ namespace FxDebug
                 }
                 Run("~" + entry.Thread + "s");
                 Run(".frame 0n" + entry.Frame);
+                found = Look(entry, text, expression);
+            }, query: true).Done.Wait(20000);
+            return found ?? Watched.Failed(expression, "프로그램이 실행 중입니다");
+        }
+
+        // The value of the expression in the frame that is chosen, under the name given.
+        private Variable Look((int Thread, int Frame) entry, string text, string expression)
+        {
+            Variable found;
+            {
                 var output = Run("dx -r2 (" + text + ")");
                 // Moved in by one step, the value itself is the one Read takes for the owner of the rest.
                 var result = new List<Variable>();
@@ -747,8 +804,8 @@ namespace FxDebug
                 }
                 else
                     found = Watched.Failed(expression, output.Trim().Split('\n')[0].Trim() is var said && said.Length > 0 ? said : "값을 알 수 없습니다");
-            }, query: true).Done.Wait(20000);
-            return found ?? Watched.Failed(expression, "프로그램이 실행 중입니다");
+            }
+            return found;
         }
 
         // 2.500000 is 2.5, and what a visualizer says in hexadecimal, as { size=0x2 }, is said in decimal.

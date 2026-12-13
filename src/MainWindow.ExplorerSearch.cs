@@ -21,7 +21,12 @@ public partial class MainWindow
     private void ShowExplorerFilterMenu(object sender, RoutedEventArgs e)
     {
         foreach (var item in ExplorerFilterMenu.Items.OfType<MenuItem>())
+        {
             item.IsChecked = item.Uid switch { "HideUnloaded" => filterHideUnloaded, "ChangedOnly" => filterChanged, _ => filterOpen };
+            // A Go or Python folder has no projects that could be unloaded.
+            if (item.Uid == "HideUnloaded")
+                item.Visibility = folderProject is null ? Visibility.Visible : Visibility.Collapsed;
+        }
         ExplorerFilterMenu.PlacementTarget = ExplorerFilterButton;
         ExplorerFilterMenu.IsOpen = true;
     }

@@ -574,15 +574,16 @@ public partial class MainWindow : Window
         UpdateDebugUi();
         CommandManager.InvalidateRequerySuggested();
         RunConfigurationName.Text = selected?.Name ?? "Edit Configuration";
-        if (selected is not null && project!.Type == FolderProjectType.Go)
-            GoLanguage.Executable = ResolveInterpreter(selected.Interpreter, project.Directory, "go");
+        ShowRunEnvironment();
+        if (project is { Type: FolderProjectType.Go })
+            GoLanguage.Executable = LocalTool(project, selected, RunEnvironments.Read(project.Directory).Current);
         if (selected is null || project!.Type != FolderProjectType.Python)
         {
             PythonEditorSupport.SetLanguage(Task.FromResult(PythonLanguage.Latest));
             return;
         }
 
-        var interpreter = ResolveInterpreter(selected.Interpreter, project!.Directory);
+        var interpreter = LocalTool(project!, selected, RunEnvironments.Read(project!.Directory).Current);
         var task = PythonLanguage.ForInterpreterAsync(interpreter);
         PythonEditorSupport.SetLanguage(task);
         var language = await task;

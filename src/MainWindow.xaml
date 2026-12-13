@@ -98,7 +98,18 @@
             </ToolBar>
             <ToolBar x:Name="PythonBar" Background="{DynamicResource Brush252C39}" Foreground="{DynamicResource BrushEDF0F6}"
                      Padding="8,3" Visibility="Collapsed">
-                <TextBlock x:Name="RunConfigurationName" Text="Edit Configuration" VerticalAlignment="Center" Margin="4,0,2,0"/>
+                <!-- Where a Go or Python project runs: this computer, WSL or another computer over SSH. -->
+                <TextBlock x:Name="RunEnvironmentLabel" Text="실행 환경" VerticalAlignment="Center" Margin="4,0,4,0"
+                           Foreground="{DynamicResource BrushB8C0CF}" Visibility="Collapsed"/>
+                <Button x:Name="RunEnvironmentButton" Click="PickRunEnvironment" Padding="6,4" Visibility="Collapsed"
+                        AutomationProperties.Name="Run Environment">
+                    <TextBlock x:Name="RunEnvironmentName" Text="This computer" Foreground="{DynamicResource BrushEDF0F6}"/>
+                </Button>
+                <Button x:Name="AddRunEnvironmentButton" Click="AddRunEnvironment" Padding="7,3" ToolTip="실행 환경 추가"
+                        Visibility="Collapsed" AutomationProperties.Name="Add Run Environment">
+                    <TextBlock Text="+" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushEDF0F6}"/>
+                </Button>
+                <TextBlock x:Name="RunConfigurationName" Text="Edit Configuration" VerticalAlignment="Center" Margin="12,0,2,0"/>
                 <Button x:Name="EditConfigurationButton" Click="EditRunConfigurations" Padding="5,6" ToolTip="Run/Debug Configurations"
                         AutomationProperties.Name="Edit Configuration">
                     <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
@@ -271,6 +282,8 @@
                                 <BooleanToVisibilityConverter x:Key="ShownWhen"/>
                                 <!-- A row of a tree of variables: "+" opens what is in the value, "−" closes it. -->
                                 <Style x:Key="DebugTreeItem" TargetType="TreeViewItem">
+                                    <!-- Not the colour of the system for a tree item, which is dark on the dark theme. -->
+                                    <Setter Property="Foreground" Value="{DynamicResource BrushEDF0F6}"/>
                                     <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
                                     <Setter Property="Template">
                                         <Setter.Value>
@@ -343,10 +356,20 @@
                                           Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Consolas"
                                           ItemContainerStyle="{StaticResource DebugTreeItem}"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          KeyDown="DebugTreeKeyDown" MouseDoubleClick="DebugTreeDoubleClick"
                                           AutomationProperties.Name="Variables">
                                     <TreeView.ItemTemplate>
                                         <HierarchicalDataTemplate ItemsSource="{Binding Children}">
-                                            <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text="{Binding Separator, Mode=OneWay}"/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
+                                            <Grid>
+                                                <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}" Visibility="{Binding IsShown, Converter={StaticResource ShownWhen}}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text="{Binding Separator, Mode=OneWay}"/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
+                                                <!-- The value being written anew: Enter puts it into the program, Esc leaves it. -->
+                                                <DockPanel Visibility="{Binding IsEditing, Converter={StaticResource ShownWhen}}">
+                                                    <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text=" = "/></TextBlock>
+                                                    <TextBox Text="{Binding EditText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="2,0" MinWidth="80"
+                                                             FontFamily="Consolas" IsVisibleChanged="ValueBoxShown" KeyDown="ValueBoxKeyDown"
+                                                             LostFocus="ValueBoxLostFocus" AutomationProperties.Name="New Value"/>
+                                                </DockPanel>
+                                            </Grid>
                                         </HierarchicalDataTemplate>
                                     </TreeView.ItemTemplate>
                                 </TreeView>
@@ -360,7 +383,7 @@
                                          ToolTip="볼 이름이나 식을 쓰고 Enter (편집 창에서는 Shift+F9)"/>
                                 <TreeView x:Name="DebugWatches" Background="Transparent" BorderThickness="0"
                                           Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Consolas"
-                                          ItemContainerStyle="{StaticResource DebugTreeItem}" KeyDown="WatchTreeKeyDown"
+                                          ItemContainerStyle="{StaticResource DebugTreeItem}" KeyDown="WatchTreeKeyDown" MouseDoubleClick="DebugTreeDoubleClick"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                           AutomationProperties.Name="Watch">
                                     <TreeView.ItemTemplate>
@@ -371,7 +394,16 @@
                                                         Visibility="{Binding IsWatch, Converter={StaticResource ShownWhen}}">
                                                     <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="11"/>
                                                 </Button>
-                                                <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text="{Binding Separator, Mode=OneWay}"/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
+                                                <Grid>
+                                                <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Value}" Visibility="{Binding IsShown, Converter={StaticResource ShownWhen}}"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text="{Binding Separator, Mode=OneWay}"/><Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding TypeNote, Mode=OneWay}" Foreground="{DynamicResource BrushB8C0CF}"/></TextBlock>
+                                                <!-- The value being written anew: Enter puts it into the program, Esc leaves it. -->
+                                                <DockPanel Visibility="{Binding IsEditing, Converter={StaticResource ShownWhen}}">
+                                                    <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center"><Run Text="{Binding Name, Mode=OneWay}" Foreground="{DynamicResource Brush87D7CE}"/><Run Text=" = "/></TextBlock>
+                                                    <TextBox Text="{Binding EditText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Padding="2,0" MinWidth="80"
+                                                             FontFamily="Consolas" IsVisibleChanged="ValueBoxShown" KeyDown="ValueBoxKeyDown"
+                                                             LostFocus="ValueBoxLostFocus" AutomationProperties.Name="New Value"/>
+                                                </DockPanel>
+                                            </Grid>
                                             </DockPanel>
                                         </HierarchicalDataTemplate>
                                     </TreeView.ItemTemplate>

@@ -550,6 +550,114 @@ namespace FxDebug
             return MembersOf(value).Select(pair => Describe(pair.Key, pair.Value)).ToList();
         }
 
+        // Numbers, characters, booleans and null: what can be written into the memory of the value
+        // without running code of the program.
+        public Variable SetValue(int container, string name, string value)
+        {
+            if (running || exited)
+                return Watched.Failed(name, "프로그램이 실행 중입니다");
+            try
+            {
+                List<KeyValuePair<string, ICorDebugValue>> named;
+                if (container >= Watched.FirstReference)
+                {
+                    ICorDebugValue owner;
+                    lock (gate)
+                    {
+                        if (!told.TryGetValue(container, out owner))
+                            return Watched.Failed(name, "더 이상 볼 수 없는 값입니다");
+                    }
+                    named = MembersOf(owner);
+                }
+                else
+                    named = NamedOf(container);
+                var at = named.FindIndex(pair => pair.Key == name);
+                if (at < 0)
+                    return Watched.Failed(name, "이 위치에 없는 이름입니다");
+                var target = named[at].Value;
+                var text = (value ?? "").Trim();
+                if (text == "null")
+                {
+                    if (!(target is ICorDebugReferenceValue reference))
+                        return Watched.Failed(name, "null이 될 수 없는 형식입니다");
+                    reference.SetValue(0);
+                    return Describe(name, target);
+                }
+                // A boxed number is changed inside its box.
+                var inner = target;
+                for (var depth = 0; depth < 4 && !(inner is ICorDebugGenericValue && !(inner is ICorDebugReferenceValue)); depth++)
+                {
+                    if (inner is ICorDebugReferenceValue pointer)
+                    {
+                        if (pointer.IsNull(out var isNull) == 0 && isNull != 0 || pointer.Dereference(out inner) != 0 || inner == null)
+                            return Watched.Failed(name, "이 형식의 값은 바꿀 수 없습니다");
+                    }
+                    else if (inner is ICorDebugBoxValue box)
+                    {
+                        box.GetObject(out var inside);
+                        inner = (ICorDebugValue)inside;
+                    }
+                    else
+                        break;
+                }
+                Format(inner, out var type, 0);
+                if (!(inner is ICorDebugGenericValue raw) || inner is ICorDebugReferenceValue || !(Bytes(type, text) is byte[] bytes))
+                    return Watched.Failed(name, "숫자, 문자, true/false, null만 바꿀 수 있습니다 (" + type + ")");
+                raw.GetSize(out var size);
+                if (type == "System.IntPtr" || type == "System.UIntPtr")
+                    Array.Resize(ref bytes, (int)size);
+                if (bytes.Length != size)
+                    return Watched.Failed(name, "이 형식의 값은 바꿀 수 없습니다");
+                var memory = Marshal.AllocHGlobal(bytes.Length);
+                try
+                {
+                    Marshal.Copy(bytes, 0, memory, bytes.Length);
+                    raw.SetValue(memory);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(memory);
+                }
+                return Describe(name, target);
+            }
+            catch (Exception error) when (error is COMException || error is InvalidCastException || error is FormatException
+                                              || error is OverflowException)
+            {
+                return Watched.Failed(name, error is FormatException || error is OverflowException ? "이 형식에 맞지 않는 값입니다" : error.Message);
+            }
+        }
+
+        // The value as it lies in memory; null for a type that is not a number, a character or a boolean.
+        private static byte[] Bytes(string type, string text)
+        {
+            var hex = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+            ulong Whole() => hex ? ulong.Parse(text.Substring(2), System.Globalization.NumberStyles.HexNumber)
+                : text.StartsWith("-", StringComparison.Ordinal) ? unchecked((ulong)long.Parse(text)) : ulong.Parse(text);
+            var invariant = System.Globalization.CultureInfo.InvariantCulture;
+            switch (type)
+            {
+                case "System.Boolean":
+                    return text == "true" || text == "1" ? new byte[] { 1 } : text == "false" || text == "0" ? new byte[] { 0 } : throw new FormatException();
+                case "System.Char":
+                    var letter = text.Length == 3 && text[0] == '\'' && text[2] == '\'' ? text[1] : text.Length == 1 ? text[0] : (char)checked((ushort)Whole());
+                    return BitConverter.GetBytes(letter);
+                case "System.SByte": return new[] { unchecked((byte)(hex ? checked((byte)Whole()) : (byte)sbyte.Parse(text))) };
+                case "System.Byte": return new[] { checked((byte)Whole()) };
+                case "System.Int16": return BitConverter.GetBytes(hex ? unchecked((short)checked((ushort)Whole())) : short.Parse(text));
+                case "System.UInt16": return BitConverter.GetBytes(checked((ushort)Whole()));
+                case "System.Int32": return BitConverter.GetBytes(hex ? unchecked((int)checked((uint)Whole())) : int.Parse(text));
+                case "System.UInt32": return BitConverter.GetBytes(checked((uint)Whole()));
+                case "System.Int64": return BitConverter.GetBytes(hex ? unchecked((long)Whole()) : long.Parse(text));
+                case "System.UInt64": return BitConverter.GetBytes(Whole());
+                case "System.Single": return BitConverter.GetBytes(float.Parse(text.TrimEnd('f', 'F'), invariant));
+                case "System.Double": return BitConverter.GetBytes(double.Parse(text, invariant));
+                case "System.IntPtr":
+                case "System.UIntPtr":
+                    return BitConverter.GetBytes(Whole());
+                default: return null;
+            }
+        }
+
         public Variable Evaluate(int entryId, string expression)
         {
             var parts = Watched.Split(expression);

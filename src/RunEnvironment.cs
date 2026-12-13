@@ -1,0 +1,195 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MyIDE;
+
+internal enum RunEnvironmentType { Local, Wsl, Ssh }
+
+// Where a folder project is run: this computer, a WSL distribution or another computer over SSH,
+// and the go or python that runs it there. Executable empty: the one the PATH there leads to.
+// RemoteDirectory: where the project is copied to on the other computer before it runs.
+internal sealed record RunEnvironment(string Name, RunEnvironmentType Type, string Executable = "", string Distribution = "",
+    string Host = "", int Port = 22, string User = "", string KeyFile = "", string RemoteDirectory = "")
+{
+    public const string LocalName = "This computer";
+
+    // What is used while no environment has been added.
+    public static RunEnvironment ThisComputer { get; } = new(LocalName, RunEnvironmentType.Local);
+
+    [JsonIgnore]
+    public string Summary => Type switch
+    {
+        RunEnvironmentType.Wsl => $"WSL · {(Distribution.Length > 0 ? Distribution : "기본 배포판")}",
+        RunEnvironmentType.Ssh => $"SSH · {Target}{(Port != 22 ? ":" + Port : "")} · {RemoteDirectory}",
+        _ => "This computer"
+    };
+
+    [JsonIgnore]
+    public string Target => User.Length > 0 ? $"{User}@{Host}" : Host;
+}
+
+// The run environments of a folder project, kept beside its run configurations in the .myide directory.
+internal sealed record RunEnvironments(List<RunEnvironment> Items, string? Selected)
+{
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true, Converters = { new JsonStringEnumConverter() }
+    };
+
+    private static string FileOf(string directory) => Path.Combine(directory, ".myide", "environments.json");
+
+    // The one in use: the selected one, else the first, else this computer.
+    [JsonIgnore]
+    public RunEnvironment Current =>
+        Items.FirstOrDefault(item => item.Name == Selected) ?? Items.FirstOrDefault() ?? RunEnvironment.ThisComputer;
+
+    public static RunEnvironments Read(string directory)
+    {
+        try
+        {
+            var file = FileOf(directory);
+            if (File.Exists(file) && JsonSerializer.Deserialize<RunEnvironments>(File.ReadAllText(file), Options) is { Items: not null } read)
+                return read with { Items = [.. read.Items.Where(item => item is { Name.Length: > 0 })] };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Trace.TraceWarning("Could not read the run environments: {0}", error.Message);
+        }
+        return new RunEnvironments([], null);
+    }
+
+    public void Save(string directory)
+    {
+        var file = FileOf(directory);
+        if (Items.Count == 0)
+        {
+            File.Delete(file);
+            return;
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, JsonSerializer.Serialize(this, Options));
+    }
+}
+
+// Names of files and words of a command line, as a POSIX system takes them.
+internal static class PosixText
+{
+    // C:\temp\a.txt is /mnt/c/temp/a.txt in WSL; anything else is left as it is.
+    public static string ToWsl(string path)
+    {
+        if (path.Length >= 2 && path[1] == ':' && char.IsAsciiLetter(path[0]) && (path.Length == 2 || path[2] is '\\' or '/'))
+            return $"/mnt/{char.ToLowerInvariant(path[0])}{path[2..].Replace('\\', '/')}".TrimEnd('/') is { Length: > 6 } converted
+                ? converted : $"/mnt/{char.ToLowerInvariant(path[0])}/";
+        return path;
+    }
+
+    // /mnt/c/temp/a.txt is C:\temp\a.txt here.
+    public static string FromWsl(string path)
+    {
+        if (path.StartsWith("/mnt/", StringComparison.Ordinal) && path.Length >= 6 && char.IsAsciiLetter(path[5]) &&
+            (path.Length == 6 || path[6] == '/'))
+            return $"{char.ToUpperInvariant(path[5])}:{(path.Length > 6 ? path[6..].Replace('/', '\\') : "\\")}";
+        return path;
+    }
+
+    // One word for a shell, whatever is in it.
+    public static string Quote(string word) =>
+        word.Length > 0 && word.All(character => char.IsAsciiLetterOrDigit(character) || "_-./:=+,@%".Contains(character))
+            ? word : "'" + word.Replace("'", "'\\''") + "'";
+
+    // A directory or file there: "~/x" keeps meaning the home directory.
+    public static string QuotePath(string path) =>
+        path == "~" ? "\"$HOME\"" : path.StartsWith("~/", StringComparison.Ordinal) ? "\"$HOME\"/" + Quote(path[2..]) : Quote(path);
+
+    // An argument that names a file or directory of this computer, as an absolute path or below the
+    // directory the program runs in, is the name of the same in WSL; any other is passed as it is.
+    public static string ArgumentForWsl(string argument, string directory)
+    {
+        try
+        {
+            if (Path.IsPathFullyQualified(argument) && argument.Length >= 3 && argument[1] == ':')
+                return File.Exists(argument) || Directory.Exists(argument) ? ToWsl(argument) : argument;
+            if (argument.Contains('\\') && !argument.StartsWith('-') && Path.Combine(directory, argument) is var below &&
+                (File.Exists(below) || Directory.Exists(below)))
+                return argument.Replace('\\', '/');
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
+        {
+            // Not a path.
+        }
+        return argument;
+    }
+
+    // The go or the pythons the PATH of a login shell of the distribution leads to, in its order,
+    // and for go where it is usually put besides. distribution empty: the default one.
+    public static List<string> FindInWsl(string distribution, bool go)
+    {
+        try
+        {
+            var start = new ProcessStartInfo("wsl.exe")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            if (distribution.Length > 0)
+            {
+                start.ArgumentList.Add("-d");
+                start.ArgumentList.Add(distribution);
+            }
+            foreach (var word in new[]
+                     {
+                         "-e", "bash", "-lc",
+                         go ? "which -a go; ls /usr/local/go/bin/go ~/go/bin/go ~/sdk/go*/bin/go /snap/bin/go" : "which -a python3 python"
+                     })
+                start.ArgumentList.Add(word);
+            using var process = Process.Start(start);
+            if (process is null)
+                return [];
+            var reading = process.StandardOutput.ReadToEndAsync();
+            _ = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(20000))
+            {
+                process.Kill(true);
+                return [];
+            }
+            return [.. reading.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(line => line.StartsWith('/') && !line.StartsWith("/mnt/", StringComparison.Ordinal)).Distinct()];
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException
+            or AggregateException)
+        {
+            return [];
+        }
+    }
+
+    // The distributions of WSL on this computer, the default first; empty without WSL.
+    public static List<string> Distributions()
+    {
+        try
+        {
+            var start = new ProcessStartInfo("wsl.exe", "--list --quiet")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.Unicode
+            };
+            using var process = Process.Start(start);
+            if (process is null)
+                return [];
+            var reading = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(5000))
+            {
+                process.Kill();
+                return [];
+            }
+            return [.. reading.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(name => name.Trim('\0', '\uFEFF')).Where(name => name.Length > 0)];
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException
+            or AggregateException)
+        {
+            return [];
+        }
+    }
+}

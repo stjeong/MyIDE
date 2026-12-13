@@ -10,10 +10,27 @@ namespace MyIDE;
 internal sealed class RunConfiguration : INotifyPropertyChanged
 {
     private string name = "", script = "", parameters = "", workingDirectory = "", interpreter = "", environment = "", toolArguments = "";
+    private string parametersWsl = "", parametersSsh = "";
 
     public string Name { get => name; set => Set(ref name, value); }
     public string Script { get => script; set => Set(ref script, value); }
+    // The arguments of the program where it runs on this computer, in WSL and over SSH.
     public string Parameters { get => parameters; set => Set(ref parameters, value); }
+    public string ParametersWsl { get => parametersWsl; set => Set(ref parametersWsl, value); }
+    public string ParametersSsh { get => parametersSsh; set => Set(ref parametersSsh, value); }
+
+    // Those for the kind of environment: where there are none, WSL takes those of SSH and SSH those
+    // of WSL, and both those of this computer when the other has none either.
+    public string ParametersFor(RunEnvironmentType type)
+    {
+        var (own, other) = type switch
+        {
+            RunEnvironmentType.Wsl => (ParametersWsl, ParametersSsh),
+            RunEnvironmentType.Ssh => (ParametersSsh, ParametersWsl),
+            _ => (Parameters, Parameters)
+        };
+        return own.Trim().Length > 0 ? own : other.Trim().Length > 0 ? other : Parameters;
+    }
     public string WorkingDirectory { get => workingDirectory; set => Set(ref workingDirectory, value); }
     // Empty: whichever python is found first on the PATH.
     public string Interpreter { get => interpreter; set => Set(ref interpreter, value); }
@@ -27,7 +44,8 @@ internal sealed class RunConfiguration : INotifyPropertyChanged
 
     public RunConfiguration Copy(string newName) => new()
     {
-        Name = newName, Script = Script, Parameters = Parameters, WorkingDirectory = WorkingDirectory,
+        Name = newName, Script = Script, Parameters = Parameters, ParametersWsl = ParametersWsl, ParametersSsh = ParametersSsh,
+        WorkingDirectory = WorkingDirectory,
         Interpreter = Interpreter, Environment = Environment, ToolArguments = ToolArguments
     };
 

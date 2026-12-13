@@ -44,6 +44,20 @@ public partial class MainWindow
         }
     }
 
+    // The go or python of this computer that runs the project: go is named by the environment (a
+    // configuration of before named it itself), python by the configuration and else by the environment.
+    private static string LocalTool(FolderProject project, RunConfiguration? configuration, RunEnvironment environment)
+    {
+        var own = environment.Type == RunEnvironmentType.Local ? environment.Executable : "";
+        var named = configuration?.Interpreter.Trim() ?? "";
+        if (project.Type != FolderProjectType.Go)
+            return ResolveInterpreter(named.Length > 0 ? named : own, project.Directory);
+        // Nothing names it: the go of the PATH, and without one the Go this program installed.
+        return own.Length > 0 || named.Length > 0
+            ? ResolveInterpreter(own.Length > 0 ? own : named, project.Directory, "go")
+            : RunConfigurationsWindow.FindInterpreters(go: true).FirstOrDefault() ?? "go";
+    }
+
     // Runs the script of the configuration in use with its interpreter, in a console window of its own.
     private void RunSelectedConfiguration(bool debug = false)
     {
@@ -118,7 +132,14 @@ public partial class MainWindow
                 return;
         }
 
-        var interpreter = ResolveInterpreter(configuration.Interpreter, project.Directory, isGo ? "go" : "python");
+        // Where it runs, and the go or python of that place.
+        var environment = RunEnvironments.Read(project.Directory).Current;
+        if (environment.Type != RunEnvironmentType.Local)
+        {
+            RunRemote(project, configuration, environment, scriptPath, directory, debug, Fail);
+            return;
+        }
+        var interpreter = LocalTool(project, configuration, environment);
         if (isGo)
         {
             RunGo(configuration, interpreter, scriptPath, directory, debug, Fail);

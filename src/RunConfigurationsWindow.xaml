@@ -87,7 +87,7 @@
                                 AutomationProperties.Name="Interpreters on PATH">
                             <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
                         </Button>
-                        <Button Grid.Row="1" Grid.Column="3" Content="…" Click="BrowseInterpreter" MinWidth="30" Margin="4,10,0,0"
+                        <Button x:Name="InterpreterBrowse" Grid.Row="1" Grid.Column="3" Content="…" Click="BrowseInterpreter" MinWidth="30" Margin="4,10,0,0"
                                 ToolTip="python.exe 선택" AutomationProperties.Name="Browse interpreter"/>
 
                         <TextBlock x:Name="ScriptLabel" Grid.Row="2" Text="Script path" VerticalAlignment="Center" Margin="0,10,12,0"/>
@@ -108,9 +108,31 @@
                                  ToolTip="go build에 넘기는 인자. 예: -tags=dev -race -ldflags=&quot;-s -w&quot;"
                                  AutomationProperties.Name="Go tool arguments"/>
 
-                        <TextBlock x:Name="ParametersLabel" Grid.Row="4" Text="Parameters" VerticalAlignment="Center" Margin="0,10,12,0"/>
-                        <TextBox Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" Padding="4" Margin="0,10,0,0"
-                                 Text="{Binding Parameters, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Parameters"/>
+                        <TextBlock x:Name="ParametersLabel" Grid.Row="4" Text="Parameters" VerticalAlignment="Top" Margin="0,15,12,0"/>
+                        <!-- One for each kind of run environment: an empty one takes what another says. -->
+                        <Grid Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="Windows" VerticalAlignment="Center" Margin="0,0,10,0" Foreground="{DynamicResource BrushB8C0CF}"/>
+                            <TextBox Grid.Column="1" Padding="4"
+                                     Text="{Binding Parameters, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Parameters"
+                                     ToolTip="실행 환경이 This computer일 때의 인자. WSL과 SSH의 것이 모두 비어 있으면 거기에도 쓰입니다."/>
+                            <TextBlock Grid.Row="1" Text="WSL" VerticalAlignment="Center" Margin="0,6,10,0" Foreground="{DynamicResource BrushB8C0CF}"/>
+                            <TextBox Grid.Row="1" Grid.Column="1" Padding="4" Margin="0,6,0,0"
+                                     Text="{Binding ParametersWsl, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Parameters for WSL"
+                                     ToolTip="실행 환경이 WSL일 때의 인자. 비워 두면 SSH의 것을, 그것도 비어 있으면 Windows의 것을 씁니다."/>
+                            <TextBlock Grid.Row="2" Text="SSH" VerticalAlignment="Center" Margin="0,6,10,0" Foreground="{DynamicResource BrushB8C0CF}"/>
+                            <TextBox Grid.Row="2" Grid.Column="1" Padding="4" Margin="0,6,0,0"
+                                     Text="{Binding ParametersSsh, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Parameters for SSH"
+                                     ToolTip="실행 환경이 SSH일 때의 인자. 비워 두면 WSL의 것을, 그것도 비어 있으면 Windows의 것을 씁니다."/>
+                        </Grid>
 
                         <TextBlock Grid.Row="5" Text="Working directory" VerticalAlignment="Center" Margin="0,10,12,0"/>
                         <TextBox Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Padding="4" Margin="0,10,0,0"

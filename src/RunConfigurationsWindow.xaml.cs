@@ -22,9 +22,9 @@ public partial class RunConfigurationsWindow : Window
         InitializeComponent();
         if (go)
         {
-            InterpreterLabel.Text = "Go executable";
-            InterpreterBox.ToolTip = "go.exe의 경로";
-            InterpreterList.ToolTip = "PATH에 있는 go 목록";
+            // The go that runs the project is named by the run environment of the toolbar.
+            InterpreterLabel.Visibility = InterpreterBox.Visibility = InterpreterList.Visibility = InterpreterBrowse.Visibility =
+                Visibility.Collapsed;
             ScriptLabel.Text = "Go file / package";
             ParametersLabel.Text = "Program arguments";
             System.Windows.Controls.Grid.SetColumnSpan(ScriptBox, 1);
@@ -246,26 +246,36 @@ public partial class RunConfigurationsWindow : Window
     // and makes the go.exe it leaves the executable of the configuration.
     private async void InstallGo(RunConfiguration item)
     {
+        if (await InstallGoAsync(this) is { } installed)
+        {
+            item.Interpreter = installed;
+            List.SelectedItem = item;
+        }
+    }
+
+    // The go.exe that was installed; null when it was not.
+    internal static async Task<string?> InstallGoAsync(Window owner)
+    {
         // Where to: Go becomes the directory "go" of the one chosen.
         var choice = new OpenFolderDialog
         {
             Title = "Go를 설치할 디렉터리 선택 (선택한 디렉터리 아래에 go 디렉터리가 만들어집니다)",
             InitialDirectory = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile)
         };
-        if (choice.ShowDialog(this) != true)
-            return;
+        if (choice.ShowDialog(owner) != true)
+            return null;
         var destination = choice.FolderName;
         var existing = GoInstaller.TargetIn(destination);
         try
         {
             if (Directory.Exists(existing) && Directory.EnumerateFileSystemEntries(existing).Any() &&
-                ThemedQuestion.Ask(this, "Go 최신 버전 설치", "이미 있는 go 디렉터리를 지우고 새로 설치하시겠습니까?", existing) != true)
-                return;
+                ThemedQuestion.Ask(owner, "Go 최신 버전 설치", "이미 있는 go 디렉터리를 지우고 새로 설치하시겠습니까?", existing) != true)
+                return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, error.Message, "Go 최신 버전 설치", MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
+            MessageBox.Show(owner, error.Message, "Go 최신 버전 설치", MessageBoxButton.OK, MessageBoxImage.Error);
+            return null;
         }
 
         using var cancel = new CancellationTokenSource();
@@ -277,9 +287,9 @@ public partial class RunConfigurationsWindow : Window
         };
         var window = new Window
         {
-            Title = "Go 최신 버전 설치", Owner = this, SizeToContent = SizeToContent.WidthAndHeight,
+            Title = "Go 최신 버전 설치", Owner = owner, SizeToContent = SizeToContent.WidthAndHeight,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
-            ShowInTaskbar = false, FontFamily = FontFamily, FontSize = FontSize, UseLayoutRounding = true,
+            ShowInTaskbar = false, FontFamily = owner.FontFamily, FontSize = owner.FontSize, UseLayoutRounding = true,
             Content = new System.Windows.Controls.StackPanel { Margin = new Thickness(16), Children = { note, stop } }
         };
         window.SetResourceReference(BackgroundProperty, "Brush202633");
@@ -316,12 +326,8 @@ public partial class RunConfigurationsWindow : Window
         await Task.Yield();
 
         if (failure is not null)
-            MessageBox.Show(this, failure.Message, "Go 최신 버전 설치", MessageBoxButton.OK, MessageBoxImage.Error);
-        else if (installed is not null)
-        {
-            item.Interpreter = installed;
-            List.SelectedItem = item;
-        }
+            MessageBox.Show(owner, failure.Message, "Go 최신 버전 설치", MessageBoxButton.OK, MessageBoxImage.Error);
+        return failure is null ? installed : null;
     }
 
     internal static List<string> FindInterpreters(bool go = false)
@@ -415,12 +421,12 @@ public partial class RunConfigurationsWindow : Window
         }
 
         // A configuration says by itself what runs it and where: neither is left to a default.
-        var incomplete = items.FirstOrDefault(item => item.Interpreter.Trim().Length == 0) ??
+        var incomplete = items.FirstOrDefault(item => !go && item.Interpreter.Trim().Length == 0) ??
             items.FirstOrDefault(item => item.WorkingDirectory.Trim().Length == 0);
         if (incomplete is not null)
         {
             List.SelectedItem = incomplete;
-            MessageBox.Show(this, incomplete.Interpreter.Trim().Length == 0
+            MessageBox.Show(this, !go && incomplete.Interpreter.Trim().Length == 0
                     ? $"{InterpreterLabel.Text}을(를) 지정하세요: {incomplete.Name}"
                     : $"Working directory를 지정하세요: {incomplete.Name}",
                 Title, MessageBoxButton.OK, MessageBoxImage.Warning);

@@ -30,6 +30,9 @@ internal interface IDebugSession
     // The value of an expression in the frame, under the name of the expression. A value in
     // "<" and ">" says why there is none; an empty one that nothing could be asked.
     Task<DebugVariable> EvaluateAsync(string expression, DebugFrame frame);
+    // Gives the variable the value, written as an expression of the language of the program. The
+    // variable as it is afterwards, or why it could not be changed.
+    Task<(DebugVariable? Changed, string? Error)> SetValueAsync(DebugVariable variable, DebugFrame frame, string value);
 }
 
 // One debugged run through a debugger that speaks the Debug Adapter Protocol over a port.
@@ -43,6 +46,10 @@ internal sealed class DapDebugger : IDebugSession
     // netcoredbg is spoken to through its standard input and output: where it listens on a port
     // instead, it ends as soon as a request is not there yet when it reads.
     private bool piped;
+
+    // Where the program runs elsewhere, as in WSL: the names of files there, of those here, and back.
+    public Func<string, string> ToRemote { get; set; } = path => path;
+    public Func<string, string> ToLocal { get; set; } = path => path;
     // The process to attach to, once it has a .NET runtime; null from it when there will be none.
     private Func<CancellationToken, Task<int?>>? target;
     private readonly CancellationTokenSource cancel = new();
@@ -314,7 +321,7 @@ internal sealed class DapDebugger : IDebugSession
 
     private Task SendBreakpointsAsync(string file, IEnumerable<Breakpoint> breakpoints) => RequestAsync("setBreakpoints", new
     {
-        source = new { path = file },
+        source = new { path = ToRemote(file) },
         breakpoints = breakpoints.Select(item => new Dictionary<string, object?>
         {
             ["line"] = item.Line, ["condition"] = item.Condition ?? ""
@@ -325,6 +332,25 @@ internal sealed class DapDebugger : IDebugSession
     {
         try
         {
+            if (reason == "exception" && adapter == "coreclr")
+            {
+                // What the exception itself says, where the debugger can tell.
+                try
+                {
+                    var info = await RequestAsync("exceptionInfo", new { threadId = thread });
+                    var kind = info.TryGetProperty("exceptionId", out var id) ? id.GetString() ?? "" : "";
+                    var said = info.TryGetProperty("description", out var description) ? description.GetString() ?? "" : "";
+                    if (said.Length == 0 && info.TryGetProperty("details", out var details) &&
+                        details.TryGetProperty("message", out var message))
+                        said = message.GetString() ?? "";
+                    if (kind.Length > 0 || said.Length > 0)
+                        text = kind.Length > 0 && said.Length > 0 ? $"{kind}: {said}" : kind + said;
+                }
+                catch (Exception error) when (error is DapException or KeyNotFoundException or InvalidOperationException)
+                {
+                    // The text of the stop stays.
+                }
+            }
             var trace = await RequestAsync("stackTrace", new { threadId = thread, startFrame = 0, levels = 50 });
             var frames = new List<DebugFrame>();
             foreach (var frame in trace.GetProperty("stackFrames").EnumerateArray())
@@ -332,19 +358,30 @@ internal sealed class DapDebugger : IDebugSession
                 var variables = new List<DebugVariable>();
                 if (frames.Count < MaxFramesWithVariables)
                 {
-                    var scopes = await RequestAsync("scopes", new { frameId = frame.GetProperty("id").GetInt32() });
-                    foreach (var scope in scopes.GetProperty("scopes").EnumerateArray())
+                    // A frame whose variables cannot be read is still where the program stopped:
+                    // netcoredbg gives a scope without variables the number 0, and fails when asked for it.
+                    try
                     {
-                        if (scope.TryGetProperty("name", out var scopeName) && scopeName.GetString() == "Globals")
-                            continue;
-                        var listed = await RequestAsync("variables",
-                            new { variablesReference = scope.GetProperty("variablesReference").GetInt32() });
-                        variables.AddRange(listed.GetProperty("variables").EnumerateArray().Select(VariableOf));
+                        var scopes = await RequestAsync("scopes", new { frameId = frame.GetProperty("id").GetInt32() });
+                        foreach (var scope in scopes.GetProperty("scopes").EnumerateArray())
+                        {
+                            if (scope.TryGetProperty("name", out var scopeName) && scopeName.GetString() == "Globals")
+                                continue;
+                            if (!scope.TryGetProperty("variablesReference", out var number) || number.GetInt32() <= 0)
+                                continue;
+                            var listed = await RequestAsync("variables", new { variablesReference = number.GetInt32() });
+                            variables.AddRange(listed.GetProperty("variables").EnumerateArray()
+                                .Select(item => VariableOf(item) with { Container = number.GetInt32() }));
+                        }
+                    }
+                    catch (Exception error) when (error is DapException or KeyNotFoundException or InvalidOperationException)
+                    {
+                        Trace.TraceWarning("Could not read the variables of a frame: {0}", error.Message);
                     }
                 }
                 var file = frame.TryGetProperty("source", out var source) && source.TryGetProperty("path", out var path)
                     ? path.GetString() ?? "" : "";
-                frames.Add(new DebugFrame(file.Replace('/', Path.DirectorySeparatorChar), frame.GetProperty("line").GetInt32(),
+                frames.Add(new DebugFrame(ToLocal(file).Replace('/', Path.DirectorySeparatorChar), frame.GetProperty("line").GetInt32(),
                     frame.GetProperty("name").GetString() ?? "", variables, frame.GetProperty("id").GetInt32()));
             }
             if (ended)
@@ -357,6 +394,13 @@ internal sealed class DapDebugger : IDebugSession
             or KeyNotFoundException or InvalidOperationException)
         {
             Trace.TraceWarning("Could not read where the program stopped: {0}", error.Message);
+            // Stopped it is, even if nothing can be said about where.
+            if (!ended && error is DapException or KeyNotFoundException or InvalidOperationException)
+            {
+                var failure = reason is "exception" or "panic" or "fatal error" or "runtime error";
+                IsStopped = true;
+                Stopped?.Invoke(failure ? "exception" : reason == "pause" ? "pause" : "break", failure ? text ?? reason : null, []);
+            }
         }
     }
 
@@ -375,11 +419,41 @@ internal sealed class DapDebugger : IDebugSession
         try
         {
             var listed = await RequestAsync("variables", new { variablesReference = variable.Reference });
-            return [.. listed.GetProperty("variables").EnumerateArray().Select(VariableOf)];
+            return [.. listed.GetProperty("variables").EnumerateArray()
+                .Select(item => VariableOf(item) with { Container = variable.Reference })];
         }
         catch (Exception error) when (error is DapException or IOException or KeyNotFoundException or InvalidOperationException)
         {
             return [];
+        }
+    }
+
+    public async Task<(DebugVariable? Changed, string? Error)> SetValueAsync(DebugVariable variable, DebugFrame frame, string value)
+    {
+        if (!IsStopped || ended)
+            return (null, "프로그램이 멈춰 있지 않습니다.");
+        if (variable.Container <= 0)
+            return (null, "바꿀 수 없는 값입니다.");
+        try
+        {
+            var answer = await RequestAsync("setVariable",
+                new { variablesReference = variable.Container, name = variable.Name, value });
+            var reference = answer.TryGetProperty("variablesReference", out var number) && number.ValueKind == JsonValueKind.Number
+                ? number.GetInt32() : 0;
+            return (variable with
+            {
+                Value = answer.TryGetProperty("value", out var now) ? now.GetString() ?? value : value,
+                Type = answer.TryGetProperty("type", out var type) && type.GetString() is { Length: > 0 } named ? named : variable.Type,
+                Reference = reference, Expandable = reference > 0
+            }, null);
+        }
+        catch (DapException error)
+        {
+            return (null, error.Message);
+        }
+        catch (Exception error) when (error is IOException or KeyNotFoundException or InvalidOperationException)
+        {
+            return (null, "디버거가 응답하지 않습니다.");
         }
     }
 

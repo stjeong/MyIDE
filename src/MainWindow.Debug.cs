@@ -167,10 +167,11 @@ public partial class MainWindow
             Status.Text = reason == "exception"
                 ? $"{debugName} · 처리되지 않은 예외로 중단됨: {error}"
                 : $"{debugName} · {(reason == "pause" ? "일시 중지됨" : "중단됨")} ({frames.FirstOrDefault()?.Display})";
+            stopStatus = Status.Text;
             UpdateDebugUi();
             if (WindowState == WindowState.Minimized)
                 WindowState = WindowState.Normal;
-            Activate();
+            BringToFront();
         };
         session.Resumed += () =>
         {
@@ -198,8 +199,66 @@ public partial class MainWindow
         session.Attach(console);
     }
 
+    // Puts the window before the others, as when the program being debugged stops. Windows lets
+    // a program take the foreground only from the one that has it, so for that moment the input
+    // of this window is joined to that of the window in front.
+    private void BringToFront()
+    {
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (handle == 0)
+            return;
+        if (IsIconic(handle))
+            ShowWindow(handle, 9);
+        var front = GetForegroundWindow();
+        if (front != handle)
+        {
+            uint mine = GetCurrentThreadId(), other = front == 0 ? 0 : GetWindowThreadProcessId(front, out _);
+            var joined = other != 0 && other != mine && AttachThreadInput(mine, other, true);
+            BringWindowToTop(handle);
+            SetForegroundWindow(handle);
+            if (joined)
+                AttachThreadInput(mine, other, false);
+            if (GetForegroundWindow() != handle)
+            {
+                // Refused: above the others for a moment puts it in view at least.
+                var above = Topmost;
+                Topmost = true;
+                Topmost = above;
+            }
+        }
+        Activate();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(nint window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(nint window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsIconic(nint window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(nint window, int command);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint from, uint to, bool attach);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    // What the status bar said when the program stopped.
+    private string? stopStatus;
+
     private void ClearDebugState()
     {
+        stopStatus = null;
         Breakpoints.SetCurrent(null);
         DebugStack.ItemsSource = null;
         DebugVariables.ItemsSource = null;
@@ -223,6 +282,9 @@ public partial class MainWindow
         var tab = await OpenPlainEditorAsync(frame.File);
         if (tab is null || !ReferenceEquals(debugger, session) || !ReferenceEquals(DebugStack.SelectedItem, frame))
             return;
+        // Opening the file wrote its path there; that the program is stopped, and why, matters more.
+        if (session.IsStopped && DebugStack.SelectedIndex == 0 && stopStatus is not null)
+            Status.Text = stopStatus;
         if (frame.Line >= 1 && frame.Line <= tab.Editor.Document.LineCount)
             Reveal(tab.Editor, tab.Editor.Document.GetLineByNumber(frame.Line).Offset, 0);
     }
