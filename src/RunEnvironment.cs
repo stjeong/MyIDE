@@ -123,9 +123,57 @@ internal static class PosixText
         return argument;
     }
 
+    // The value of an environment variable for WSL: an absolute path of this computer that exists,
+    // or a list of such with ";" between, is given as the paths there (with ":" between); any other
+    // value as it is.
+    public static string ValueForWsl(string value)
+    {
+        try
+        {
+            var parts = value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length > 0 && parts.All(part => part.Trim('"') is var path && path.Length >= 3 && path[1] == ':' &&
+                    Path.IsPathFullyQualified(path) && (File.Exists(path) || Directory.Exists(path))))
+                return string.Join(':', parts.Select(part => ToWsl(part.Trim('"'))));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
+        {
+            // Not a path.
+        }
+        return value;
+    }
+
     // The go or the pythons the PATH of a login shell of the distribution leads to, in its order,
     // and for go where it is usually put besides. distribution empty: the default one.
-    public static List<string> FindInWsl(string distribution, bool go)
+    public static List<string> FindInWsl(string distribution, bool go) =>
+        [.. LinesFromWsl(distribution, !go,
+                go ? "which -a go; ls /usr/local/go/bin/go ~/go/bin/go ~/sdk/go*/bin/go /snap/bin/go"
+                   : "which -a python python3; ls ~/miniconda3/bin/python ~/anaconda3/bin/python ~/miniforge3/bin/python " +
+                     "~/.pyenv/shims/python /usr/local/bin/python /usr/local/bin/python3")
+            .Where(line => line.StartsWith('/') && !line.StartsWith("/mnt/", StringComparison.Ordinal)).Distinct()];
+
+    // The environments "conda env list" names in the distribution, with the directory of each;
+    // empty where there is no conda. One without a name is called by its directory.
+    public static List<(string Name, string Directory)> CondaEnvironments(string distribution)
+    {
+        var found = new List<(string Name, string Directory)>();
+        var lines = LinesFromWsl(distribution, true,
+            "c=$(command -v conda || ls ~/miniconda3/bin/conda ~/anaconda3/bin/conda ~/miniforge3/bin/conda 2>/dev/null | head -1); " +
+            "[ -n \"$c\" ] && echo '#conda-list' && \"$c\" env list");
+        // What the start of the shell says comes before the mark.
+        foreach (var line in lines.SkipWhile(line => line != "#conda-list").Where(line => !line.StartsWith('#')))
+        {
+            var words = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0 || !words[^1].StartsWith('/'))
+                continue;
+            var directory = words[^1].TrimEnd('/');
+            found.Add((words.Length > 1 && words[0] != "*" ? words[0] : directory, directory));
+        }
+        return found;
+    }
+
+    // What a command prints in a login shell of the distribution, line by line. interactive: with
+    // .bashrc, where conda and pyenv put themselves on the PATH.
+    private static List<string> LinesFromWsl(string distribution, bool interactive, string command)
     {
         try
         {
@@ -141,8 +189,7 @@ internal static class PosixText
             }
             foreach (var word in new[]
                      {
-                         "-e", "bash", "-lc",
-                         go ? "which -a go; ls /usr/local/go/bin/go ~/go/bin/go ~/sdk/go*/bin/go /snap/bin/go" : "which -a python3 python"
+                         "-e", "bash", interactive ? "-lic" : "-lc", command
                      })
                 start.ArgumentList.Add(word);
             using var process = Process.Start(start);
@@ -155,8 +202,7 @@ internal static class PosixText
                 process.Kill(true);
                 return [];
             }
-            return [.. reading.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(line => line.StartsWith('/') && !line.StartsWith("/mnt/", StringComparison.Ordinal)).Distinct()];
+            return [.. reading.Result.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or InvalidOperationException
             or AggregateException)

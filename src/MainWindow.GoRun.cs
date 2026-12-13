@@ -10,16 +10,12 @@ public partial class MainWindow
 {
     private const string DelvePackage = "github.com/go-delve/delve/cmd/dlv@latest";
 
-    // NAME=value pairs separated by semicolons.
+    // The variables a configuration adds, the last of a name counting.
     private static Dictionary<string, string> ParseEnvironment(string text)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var equals = pair.IndexOf('=');
-            if (equals > 0)
-                values[pair[..equals].Trim()] = pair[(equals + 1)..];
-        }
+        foreach (var (name, value) in RunConfiguration.ParseVariables(text))
+            values[name] = value;
         return values;
     }
 
@@ -110,7 +106,7 @@ public partial class MainWindow
         foreach (var (directory, command) in commands)
             text.AppendLine($"{directory}> {command.TrimEnd()}");
         if (configuration.Environment.Trim().Length > 0)
-            text.AppendLine($"환경 변수: {configuration.Environment.Trim()}");
+            text.AppendLine($"환경 변수: {string.Join("; ", RunConfiguration.ParseVariables(configuration.Environment).Select(pair => $"{pair.Name}={pair.Value}"))}");
         BuildOutput.AppendText(text.ToString());
         BuildOutput.ScrollToEnd();
     }

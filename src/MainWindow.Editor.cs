@@ -157,6 +157,7 @@ public partial class MainWindow
     private TabItem CreateEditor(string path, EditorFile file)
     {
         var editor = CreateTextEditor(file.Text);
+        WatchOnHover(editor);
         var csharp = Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase)
             ? new CSharpEditorSupport(editor, path) : null;
         if (csharp is not null)

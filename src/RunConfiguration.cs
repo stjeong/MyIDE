@@ -37,6 +37,28 @@ internal sealed class RunConfiguration : INotifyPropertyChanged
     // NAME=value pairs separated by semicolons.
     public string Environment { get => environment; set => Set(ref environment, value); }
 
+    // The variables of an Environment text, in their order: a NAME=value line for each, which is
+    // how the window writes them, or as they were written before, on one line with semicolons between.
+    public static List<(string Name, string Value)> ParseVariables(string text)
+    {
+        var found = new List<(string, string)>();
+        var parts = text.Contains('\n')
+            ? text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            : text.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
+        {
+            var equals = part.IndexOf('=');
+            var name = (equals < 0 ? part : part[..equals]).Trim();
+            if (name.Length > 0)
+                found.Add((name, equals < 0 ? "" : part[(equals + 1)..]));
+        }
+        return found;
+    }
+
+    // Every variable ends its line, so one alone is not taken for the form of before.
+    public static string FormatVariables(IEnumerable<(string Name, string Value)> variables) =>
+        string.Concat(variables.Select(pair => $"{pair.Name}={pair.Value}\n"));
+
     // Of a Go configuration: what "go build" is given besides the program, such as -tags or -race.
     public string ToolArguments { get => toolArguments; set => Set(ref toolArguments, value); }
 

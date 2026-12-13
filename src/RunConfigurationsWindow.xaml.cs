@@ -22,9 +22,6 @@ public partial class RunConfigurationsWindow : Window
         InitializeComponent();
         if (go)
         {
-            // The go that runs the project is named by the run environment of the toolbar.
-            InterpreterLabel.Visibility = InterpreterBox.Visibility = InterpreterList.Visibility = InterpreterBrowse.Visibility =
-                Visibility.Collapsed;
             ScriptLabel.Text = "Go file / package";
             ParametersLabel.Text = "Program arguments";
             System.Windows.Controls.Grid.SetColumnSpan(ScriptBox, 1);
@@ -61,11 +58,98 @@ public partial class RunConfigurationsWindow : Window
         EmptyForm.Visibility = selected is null ? Visibility.Visible : Visibility.Collapsed;
         Form.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
         Form.DataContext = selected;
+        if (!ReferenceEquals(selected, variablesOf))
+            ShowVariables(selected);
         RemoveButton.IsEnabled = CopyButton.IsEnabled = selected is not null;
         ApplyButton.IsEnabled = Current().Serialize() != saved;
     }
 
     private void SelectionChanged(object sender, RoutedEventArgs e) => Refresh();
+
+    // The environment variables of the configuration shown, a row of name and value for each as on
+    // the debug page of a project's properties. One empty row is always the last: writing into it
+    // gives the next.
+    private RunConfiguration? variablesOf;
+
+    private void ShowVariables(RunConfiguration? item)
+    {
+        variablesOf = null;
+        VariableRows.Children.Clear();
+        if (item is not null)
+        {
+            foreach (var (name, value) in RunConfiguration.ParseVariables(item.Environment))
+                AddVariableRow(name, value);
+            AddVariableRow("", "");
+        }
+        variablesOf = item;
+    }
+
+    private void AddVariableRow(string name, string value)
+    {
+        var rows = VariableRows.Children;
+        var nameBox = new System.Windows.Controls.TextBox { Text = name, Padding = new Thickness(4), Width = 170 };
+        var valueBox = new System.Windows.Controls.TextBox { Text = value, Padding = new Thickness(4), Margin = new Thickness(6, 0, 0, 0) };
+        System.Windows.Automation.AutomationProperties.SetName(nameBox, "Variable name");
+        System.Windows.Automation.AutomationProperties.SetName(valueBox, "Variable value");
+        var row = new System.Windows.Controls.DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        var mark = new System.Windows.Controls.TextBlock
+        {
+            Text = "\uE74D", FontFamily = new System.Windows.Media.FontFamily("Segoe MDL2 Assets"), FontSize = 13
+        };
+        mark.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "BrushEDF0F6");
+        // Takes the variable out; of the empty last row there is nothing to take.
+        var delete = new System.Windows.Controls.Button
+        {
+            Content = mark, Padding = new Thickness(5, 3, 5, 3), Margin = new Thickness(0, 0, 6, 0), ToolTip = "이 환경 변수 삭제",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        System.Windows.Automation.AutomationProperties.SetName(delete, "Delete variable");
+        delete.Click += (_, _) =>
+        {
+            if (rows[^1] == row)
+                (nameBox.Text, valueBox.Text) = ("", "");
+            else
+                rows.Remove(row);
+            StoreVariables();
+        };
+        System.Windows.Controls.DockPanel.SetDock(delete, System.Windows.Controls.Dock.Left);
+        row.Children.Add(delete);
+        System.Windows.Controls.DockPanel.SetDock(nameBox, System.Windows.Controls.Dock.Left);
+        row.Children.Add(nameBox);
+        row.Children.Add(valueBox);
+        void Changed(object sender, System.Windows.Controls.TextChangedEventArgs e)
+        {
+            if (rows[^1] == row && (nameBox.Text.Length > 0 || valueBox.Text.Length > 0))
+                AddVariableRow("", "");
+            StoreVariables();
+        }
+        nameBox.TextChanged += Changed;
+        valueBox.TextChanged += Changed;
+        rows.Add(row);
+    }
+
+    private List<(string Name, string Value)> VariablesShown() =>
+    [
+        .. VariableRows.Children.OfType<System.Windows.Controls.DockPanel>()
+            .Select(row => (Name: ((System.Windows.Controls.TextBox)row.Children[1]).Text.Trim(),
+                Value: ((System.Windows.Controls.TextBox)row.Children[2]).Text))
+            .Where(pair => pair.Name.Length > 0)
+    ];
+
+    // Not while the rows are being filled for a configuration.
+    private void StoreVariables()
+    {
+        if (variablesOf is not null)
+            variablesOf.Environment = RunConfiguration.FormatVariables(VariablesShown());
+    }
+
+    private void EditVariablesAsText(object sender, RoutedEventArgs e)
+    {
+        if (variablesOf is not { } item || StartupDialogs.EditVariablesAsText(this, VariablesShown()) is not { } edited)
+            return;
+        item.Environment = RunConfiguration.FormatVariables(edited);
+        ShowVariables(item);
+    }
 
     private void HandleKey(object sender, KeyEventArgs e)
     {
@@ -130,16 +214,6 @@ public partial class RunConfigurationsWindow : Window
             item.Script = path;
     }
 
-    private void BrowseInterpreter(object sender, RoutedEventArgs e)
-    {
-        if (List.SelectedItem is RunConfiguration item &&
-            ChooseFile(go ? "go 실행 파일 선택" : "Python 인터프리터 선택",
-                go ? "go|go.exe|실행 파일|*.exe|모든 파일|*.*" : "python|python*.exe|실행 파일|*.exe|모든 파일|*.*", item.Interpreter) is { } path)
-            item.Interpreter = path;
-    }
-
-    // Offers the directories of the project that hold a go.mod, the root first: each is a module that
-    // can be built and run as the package of the configuration.
     private void ListModules(object sender, RoutedEventArgs e)
     {
         if (List.SelectedItem is not RunConfiguration item)
@@ -192,65 +266,6 @@ public partial class RunConfigurationsWindow : Window
             level = next;
         }
         return found;
-    }
-
-    // Offers the pythons that typing "python" could start: those in the directories of PATH, in its order.
-    private void ListInterpreters(object sender, RoutedEventArgs e)
-    {
-        if (List.SelectedItem is not RunConfiguration item)
-            return;
-
-        var menu = new System.Windows.Controls.ContextMenu
-        {
-            PlacementTarget = InterpreterList, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
-        };
-        var paths = FindInterpreters(go);
-        // For Go, also what the configurations of the project name as their Go.
-        if (go)
-        {
-            foreach (var named in items.Select(other => other.Interpreter.Trim().Trim('"')).Where(named => named.Length > 0))
-            {
-                try
-                {
-                    if (File.Exists(Absolute(named)) && !paths.Contains(named, StringComparer.OrdinalIgnoreCase))
-                        paths.Add(named);
-                }
-                catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
-                {
-                }
-            }
-        }
-        foreach (var path in paths)
-        {
-            var entry = new System.Windows.Controls.MenuItem { Header = path.Replace("_", "__"), IsChecked = PathsEqual(path, item.Interpreter) };
-            entry.Click += (_, _) => item.Interpreter = path;
-            menu.Items.Add(entry);
-        }
-        if (menu.Items.Count == 0)
-        {
-            menu.Items.Add(new System.Windows.Controls.MenuItem { Header = go ? "PATH에서 go를 찾지 못했습니다." : "PATH에서 python을 찾지 못했습니다.", IsEnabled = false });
-            if (go)
-            {
-                var install = new System.Windows.Controls.MenuItem { Header = "Go 최신 버전 설치" };
-                install.Click += (_, _) => InstallGo(item);
-                menu.Items.Add(install);
-            }
-        }
-        menu.IsOpen = true;
-
-        static bool PathsEqual(string left, string right) =>
-            StringComparer.OrdinalIgnoreCase.Equals(left, right.Trim().Trim('"'));
-    }
-
-    // Downloads the newest Go from go.dev, with a window that shows how far it is and can stop it,
-    // and makes the go.exe it leaves the executable of the configuration.
-    private async void InstallGo(RunConfiguration item)
-    {
-        if (await InstallGoAsync(this) is { } installed)
-        {
-            item.Interpreter = installed;
-            List.SelectedItem = item;
-        }
     }
 
     // The go.exe that was installed; null when it was not.
@@ -421,14 +436,11 @@ public partial class RunConfigurationsWindow : Window
         }
 
         // A configuration says by itself what runs it and where: neither is left to a default.
-        var incomplete = items.FirstOrDefault(item => !go && item.Interpreter.Trim().Length == 0) ??
-            items.FirstOrDefault(item => item.WorkingDirectory.Trim().Length == 0);
+        var incomplete = items.FirstOrDefault(item => item.WorkingDirectory.Trim().Length == 0);
         if (incomplete is not null)
         {
             List.SelectedItem = incomplete;
-            MessageBox.Show(this, !go && incomplete.Interpreter.Trim().Length == 0
-                    ? $"{InterpreterLabel.Text}을(를) 지정하세요: {incomplete.Name}"
-                    : $"Working directory를 지정하세요: {incomplete.Name}",
+            MessageBox.Show(this, $"Working directory를 지정하세요: {incomplete.Name}",
                 Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }

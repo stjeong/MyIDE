@@ -154,6 +154,12 @@ public partial class MainWindow
         var parameters = configuration.ParametersFor(environment.Type);
         var arguments = string.Join(' ', SplitArguments(parameters).Select(Word));
         var values = ParseEnvironment(configuration.Environment);
+        // In WSL a variable that names a file or directory of this computer names the same there.
+        if (environment.Type == RunEnvironmentType.Wsl)
+        {
+            foreach (var name in values.Keys.ToList())
+                values[name] = PosixText.ValueForWsl(values[name]);
+        }
 
         PythonDebugger? python = null;
         DapDebugger? delve = null;
@@ -164,6 +170,9 @@ public partial class MainWindow
                 lines.Add($"export {key}={PosixText.Quote(value)}");
         }
         // The go of the environment is the one dlv and "go build" find first.
+        // No interpreter named: python3, and python where there is no python3.
+        if (!go && environment.Executable.Length == 0)
+            lines.Add("command -v python3 >/dev/null 2>&1 || python3() { python \"$@\"; }");
         if (go && tool.Contains('/') && tool.LastIndexOf('/') is > 0 and var slash)
             lines.Add($"export PATH={PosixText.QuotePath(tool[..slash])}:\"$PATH\"");
         lines.Add("run() {");

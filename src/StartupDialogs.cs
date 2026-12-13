@@ -349,7 +349,7 @@ internal static class StartupDialogs
 
     // The environment variables as text, a NAME=value line for each, to be written or pasted at
     // once. Gives them as they are after "확인", in their order; null when cancelled.
-    private static List<(string Name, string Value)>? EditVariablesAsText(Window owner, IReadOnlyList<(string Name, string Value)> variables)
+    internal static List<(string Name, string Value)>? EditVariablesAsText(Window owner, IReadOnlyList<(string Name, string Value)> variables)
     {
         List<(string, string)>? result = null;
         var box = new TextBox

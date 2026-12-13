@@ -45,13 +45,13 @@ public partial class MainWindow
     }
 
     // The go or python of this computer that runs the project: go is named by the environment (a
-    // configuration of before named it itself), python by the configuration and else by the environment.
+    // configuration of before named it itself), and so is python.
     private static string LocalTool(FolderProject project, RunConfiguration? configuration, RunEnvironment environment)
     {
         var own = environment.Type == RunEnvironmentType.Local ? environment.Executable : "";
         var named = configuration?.Interpreter.Trim() ?? "";
         if (project.Type != FolderProjectType.Go)
-            return ResolveInterpreter(named.Length > 0 ? named : own, project.Directory);
+            return ResolveInterpreter(own.Length > 0 ? own : named, project.Directory);
         // Nothing names it: the go of the PATH, and without one the Go this program installed.
         return own.Length > 0 || named.Length > 0
             ? ResolveInterpreter(own.Length > 0 ? own : named, project.Directory, "go")
@@ -167,12 +167,8 @@ public partial class MainWindow
             WorkingDirectory = directory,
             UseShellExecute = false
         };
-        foreach (var pair in configuration.Environment.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var equals = pair.IndexOf('=');
-            if (equals > 0)
-                start.Environment[pair[..equals].Trim()] = pair[(equals + 1)..];
-        }
+        foreach (var (name, value) in ParseEnvironment(configuration.Environment))
+            start.Environment[name] = value;
         LogRunCommand(configuration, debug,
             (directory, $"{Quote}{interpreter}{Quote} {session?.CommandPrefix}{Quote}{scriptPath}{Quote} {configuration.Parameters.Trim()}"));
         if (session is not null)

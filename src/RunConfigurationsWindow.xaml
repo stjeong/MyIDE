@@ -78,18 +78,6 @@
                         <TextBox x:Name="NameBox" Grid.Column="1" Grid.ColumnSpan="3" Padding="4"
                                  Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Name"/>
 
-                        <TextBlock x:Name="InterpreterLabel" Grid.Row="1" Text="Python interpreter" VerticalAlignment="Center" Margin="0,10,12,0"/>
-                        <TextBox x:Name="InterpreterBox" Grid.Row="1" Grid.Column="1" Padding="4" Margin="0,10,0,0"
-                                 Text="{Binding Interpreter, UpdateSourceTrigger=PropertyChanged}"
-                                 ToolTip="비워 두면 PATH의 python을 사용합니다." AutomationProperties.Name="Python interpreter"/>
-                        <Button x:Name="InterpreterList" Grid.Row="1" Grid.Column="2" Click="ListInterpreters" MinWidth="24"
-                                Margin="6,10,0,0" ToolTip="PATH에 있는 python 목록"
-                                AutomationProperties.Name="Interpreters on PATH">
-                            <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
-                        </Button>
-                        <Button x:Name="InterpreterBrowse" Grid.Row="1" Grid.Column="3" Content="…" Click="BrowseInterpreter" MinWidth="30" Margin="4,10,0,0"
-                                ToolTip="python.exe 선택" AutomationProperties.Name="Browse interpreter"/>
-
                         <TextBlock x:Name="ScriptLabel" Grid.Row="2" Text="Script path" VerticalAlignment="Center" Margin="0,10,12,0"/>
                         <TextBox x:Name="ScriptBox" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Padding="4" Margin="0,10,0,0"
                                  Text="{Binding Script, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Script path"/>
@@ -141,12 +129,18 @@
                         <Button Grid.Row="5" Grid.Column="3" Content="…" Click="BrowseDirectory" MinWidth="30" Margin="4,10,0,0"
                                 ToolTip="작업 디렉터리 선택" AutomationProperties.Name="Browse working directory"/>
 
-                        <TextBlock Grid.Row="6" Text="Environment variables" VerticalAlignment="Center" Margin="0,10,12,0"/>
-                        <TextBox Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="3" Padding="4" Margin="0,10,0,0"
-                                 Text="{Binding Environment, UpdateSourceTrigger=PropertyChanged}"
-                                 AutomationProperties.Name="Environment variables"/>
-                        <TextBlock Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="3" Margin="0,4,0,0"
-                                   Text="NAME=value 형식, 여러 개는 세미콜론(;)으로 구분" Foreground="{DynamicResource Brush9EAEC2}"/>
+                        <StackPanel Grid.Row="6" Margin="0,15,12,0">
+                            <TextBlock Text="Environment variables"/>
+                            <!-- The variables can be written as text too, a NAME=value line for each. -->
+                            <Button Click="EditVariablesAsText" Padding="5,3" Margin="0,6,0,0" HorizontalAlignment="Left"
+                                    ToolTip="텍스트로 입력 (한 줄에 이름=값)" AutomationProperties.Name="환경 변수를 텍스트로 입력">
+                                <TextBlock Text="&#xE8D2;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource BrushEDF0F6}"/>
+                            </Button>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="3" Margin="0,10,0,0" MaxHeight="170"
+                                      VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="VariableRows"/>
+                        </ScrollViewer>
                     </Grid>
                 </ScrollViewer>
             </Grid>

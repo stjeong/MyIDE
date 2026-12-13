@@ -32,6 +32,21 @@ internal static partial class RunEnvironmentDialog
         var distribution = new ComboBox { MinWidth = 220, HorizontalAlignment = HorizontalAlignment.Left };
         distribution.ToolTip = "WSL에 설치된 배포판. (기본 배포판)은 WSL이 기본으로 쓰는 것입니다.";
         System.Windows.Automation.AutomationProperties.SetName(distribution, "Distribution");
+        // The environments of conda in the distribution: "None" alone where there is no conda.
+        const string noConda = "None";
+        var conda = new ComboBox { MinWidth = 220, HorizontalAlignment = HorizontalAlignment.Left, ItemsSource = new[] { noConda }, SelectedIndex = 0 };
+        conda.ToolTip = "선택한 배포판의 conda 환경. 고르면 그 환경의 python이 Python interpreter에 들어갑니다.";
+        System.Windows.Automation.AutomationProperties.SetName(conda, "conda");
+        var condaFound = new List<(string Name, string Directory)>();
+        var fillingConda = false;
+        // Shown while the distribution is being asked for its environments.
+        var condaBusy = new TextBlock
+        {
+            Text = "⌛", FontFamily = new FontFamily("Segoe UI Emoji, Segoe UI Symbol"), FontSize = 14, Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, ToolTip = "conda 환경 목록을 읽는 중입니다."
+        };
+        System.Windows.Automation.AutomationProperties.SetName(condaBusy, "conda 목록 읽는 중");
+        var askedConda = 0;
         var host = Box(existing?.Host ?? "", "Host");
         var port = Box((existing?.Port ?? 22).ToString(), "Port");
         port.Width = 70;
@@ -58,6 +73,8 @@ internal static partial class RunEnvironmentDialog
         Row("Name", name, null);
         Row("Type", type, null);
         Row("Distribution", distribution, RunEnvironmentType.Wsl);
+        if (!go)
+            Row("conda", new StackPanel { Orientation = Orientation.Horizontal, Children = { conda, condaBusy } }, RunEnvironmentType.Wsl);
         Row("Host", host, RunEnvironmentType.Ssh);
         Row("Port", port, RunEnvironmentType.Ssh);
         Row("User", user, RunEnvironmentType.Ssh);
@@ -135,6 +152,52 @@ internal static partial class RunEnvironmentDialog
             listTool.Visibility = found.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             listTool.ToolTip = $"{(named.Length > 0 ? named : "기본 배포판")}의 PATH에서 찾은 {(go ? "go" : "python")} 목록";
         }
+        static string PythonOf(string directory) => directory + "/bin/python";
+        void FillConda(List<(string Name, string Directory)> found)
+        {
+            fillingConda = true;
+            condaFound.Clear();
+            condaFound.AddRange(found);
+            conda.ItemsSource = new[] { noConda }.Concat(found.Select(item => item.Name)).ToList();
+            // The one the interpreter in the box belongs to.
+            var mine = found.FindIndex(item => PythonOf(item.Directory) == executable.Text.Trim() ||
+                                               item.Directory + "/bin/python3" == executable.Text.Trim());
+            conda.SelectedIndex = mine + 1;
+            fillingConda = false;
+        }
+        async void LookForConda()
+        {
+            if (go)
+                return;
+            var turn = ++askedConda;
+            if ((RunEnvironmentType)Math.Max(0, type.SelectedIndex) != RunEnvironmentType.Wsl)
+            {
+                condaBusy.Visibility = Visibility.Collapsed;
+                return;
+            }
+            condaBusy.Visibility = Visibility.Visible;
+            var named = distribution.SelectedItem is string picked && picked != defaultDistribution ? picked : "";
+            var found = await Task.Run(() => PosixText.CondaEnvironments(named));
+            if (turn != askedConda)
+                return;
+            condaBusy.Visibility = Visibility.Collapsed;
+            FillConda(found);
+        }
+        conda.SelectionChanged += (_, _) =>
+        {
+            if (fillingConda)
+                return;
+            if (conda.SelectedIndex > 0 && conda.SelectedIndex <= condaFound.Count)
+                executable.Text = PythonOf(condaFound[conda.SelectedIndex - 1].Directory);
+            else if (condaFound.Any(item => executable.Text.Trim().StartsWith(item.Directory + "/bin/", StringComparison.Ordinal)))
+                executable.Text = "";
+        };
+        distribution.SelectionChanged += (_, _) =>
+        {
+            // Those of another distribution are not those of this one.
+            FillConda([]);
+            LookForConda();
+        };
         distribution.SelectionChanged += (_, _) => LookInWsl();
         LookInWsl();
 
@@ -204,10 +267,11 @@ internal static partial class RunEnvironmentDialog
             browseTool.Visibility = listTool.Visibility = chosen == RunEnvironmentType.Local ? Visibility.Visible : Visibility.Collapsed;
             if (chosen == RunEnvironmentType.Local)
                 listTool.ToolTip = $"이 컴퓨터에서 찾은 {(go ? "go" : "python")} 목록";
-            var program = go ? "go" : chosen == RunEnvironmentType.Local ? "python" : "python3";
+            var program = go ? "go" : chosen == RunEnvironmentType.Local ? "python" : "python3(없으면 python)";
+            var example = go ? "/usr/local/go/bin/go" : "/usr/bin/python3";
             hint.Text = chosen switch
             {
-                RunEnvironmentType.Wsl => $"WSL 안의 경로입니다. 예: /usr/local/go/bin/{program}. 비워 두면 WSL의 PATH에 있는 {program}을(를) 사용합니다.",
+                RunEnvironmentType.Wsl => $"WSL 안의 경로입니다. 예: {example}. 비워 두면 WSL의 PATH에 있는 {program}을(를) 사용합니다.",
                 RunEnvironmentType.Ssh => $"원격 컴퓨터의 경로입니다. 비워 두면 그 컴퓨터의 PATH에 있는 {program}을(를) 사용합니다. " +
                                           "실행할 때 프로젝트를 Remote directory로 복사한 뒤 거기에서 실행합니다.",
                 _ => $"비워 두면 PATH에 있는 {program}을(를) 사용합니다."
@@ -223,10 +287,14 @@ internal static partial class RunEnvironmentDialog
                 names.Insert(0, defaultDistribution);
                 distribution.ItemsSource = names;
                 distribution.SelectedItem = names.FirstOrDefault(item => item.Equals(saved, StringComparison.OrdinalIgnoreCase)) ?? defaultDistribution;
+                // Asked here as well: choosing the item above tells nobody when the window is still being put together.
+                LookInWsl();
+                LookForConda();
             }
             else if (chosen == RunEnvironmentType.Wsl)
             {
                 LookInWsl();
+                LookForConda();
             }
             failure.Visibility = Visibility.Collapsed;
         }
