@@ -21,6 +21,25 @@ internal sealed class FindSettings
     public bool MatchCase, WholeWord, UseRegex;
     public FindScope Scope = FindScope.CurrentDocument;
 
+    public const int MaximumHistory = 10;
+
+    // What the Find and Replace window searched for, the latest first.
+    public List<string> History = [];
+
+    // Raised when the history changed, for it to be saved.
+    public event Action? HistoryChanged;
+
+    public void Remember(string text)
+    {
+        if (text.Length == 0 || History.Count > 0 && History[0] == text)
+            return;
+        History.Remove(text);
+        History.Insert(0, text);
+        if (History.Count > MaximumHistory)
+            History.RemoveRange(MaximumHistory, History.Count - MaximumHistory);
+        HistoryChanged?.Invoke();
+    }
+
     // Null while there is nothing to search for, or the regular expression is not valid.
     public Regex? CreatePattern()
     {

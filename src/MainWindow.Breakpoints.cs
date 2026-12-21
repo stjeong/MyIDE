@@ -6,8 +6,9 @@ using System.Windows.Input;
 namespace MyIDE;
 
 // A breakpoint as the Breakpoints view lists it.
-internal sealed record BreakpointRow(string Path, int Line, string? Condition, string Text)
+internal sealed record BreakpointRow(string Path, int Line, string? Condition, string Text, bool Enabled)
 {
+    public string Dot => Enabled ? "●" : "○";
     public string Place => $"{System.IO.Path.GetFileName(Path)}, line {Line}";
     public string ConditionText => string.IsNullOrWhiteSpace(Condition) ? "" : $"when {Condition}";
 }
@@ -50,10 +51,23 @@ public partial class MainWindow
             }
             foreach (var item in list.ToArray())
                 rows.Add(new BreakpointRow(path, item.Line, item.Condition,
-                    item.Line <= lines.Length ? lines[item.Line - 1].Trim() : ""));
+                    item.Line <= lines.Length ? lines[item.Line - 1].Trim() : "", !item.Disabled));
         }
+        // The row that was chosen stays chosen, as after its box was ticked.
+        var chosen = BreakpointList.SelectedItem as BreakpointRow;
+        var focused = BreakpointList.IsKeyboardFocusWithin;
         BreakpointList.ItemsSource = rows;
-        BreakpointsSummary.Text = rows.Count == 0 ? "Breakpoint가 없습니다. 줄 번호 옆을 클릭하거나 F9로 설정합니다." : $"Breakpoint {rows.Count}개";
+        if (chosen is not null && rows.Find(row => row.Line == chosen.Line &&
+                StringComparer.OrdinalIgnoreCase.Equals(row.Path, chosen.Path)) is { } again)
+        {
+            BreakpointList.SelectedItem = again;
+            if (focused)
+                Dispatcher.BeginInvoke(() => (BreakpointList.ItemContainerGenerator.ContainerFromItem(again) as ListBoxItem)?.Focus(),
+                    System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+        var off = rows.Count(row => !row.Enabled);
+        BreakpointsSummary.Text = rows.Count == 0 ? "Breakpoint가 없습니다. 줄 번호 옆을 클릭하거나 F9로 설정합니다."
+            : off == 0 ? $"Breakpoint {rows.Count}개" : $"Breakpoint {rows.Count}개 (사용 안 함 {off}개)";
         DeleteAllBreakpointsButton.IsEnabled = rows.Count > 0;
         BreakpointsTab.Content = rows.Count > 0 ? $"Breakpoints ({rows.Count})" : "Breakpoints";
     }
@@ -79,8 +93,23 @@ public partial class MainWindow
             e.Handled = true;
             Breakpoints.Remove(row.Path, row.Line);
         }
+        else if (e.Key == Key.Space && BreakpointList.SelectedItem is BreakpointRow chosen)
+        {
+            e.Handled = true;
+            Breakpoints.SetEnabled(chosen.Path, chosen.Line, !chosen.Enabled);
+        }
         else if (e.Key == Key.Enter)
             ActivateBreakpoint(sender, e);
+    }
+
+    // The box of a row: whether the program stops at the breakpoint.
+    private void ToggleBreakpoint(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox { DataContext: BreakpointRow row } box)
+        {
+            BreakpointList.SelectedItem = row;
+            Breakpoints.SetEnabled(row.Path, row.Line, box.IsChecked == true);
+        }
     }
 
     private void DeleteBreakpoint(object sender, RoutedEventArgs e)

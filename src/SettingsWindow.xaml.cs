@@ -36,6 +36,14 @@ public partial class SettingsWindow : Window
         init => TrackActiveItemOption.IsChecked = value;
     }
 
+    private void ShowLog(object sender, RoutedEventArgs e) => AppLog.Show();
+
+    public bool AllowXsltScripts
+    {
+        get => XsltScriptsOption.IsChecked == true;
+        init => XsltScriptsOption.IsChecked = value;
+    }
+
     public bool UseMsBuildServer
     {
         get => MsBuildServerOption.IsChecked == true;

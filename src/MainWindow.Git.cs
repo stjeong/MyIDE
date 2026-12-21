@@ -79,8 +79,7 @@ public partial class MainWindow
     private void ShowGitChanges(GitChanges? changes)
     {
         gitChanges = changes;
-        if (GitTab.IsChecked == true)
-            ExplorerTitle.Text = GitTitle;
+        GitHeader.Text = GitTitle;
         GitBranch.Text = changes is null
             ? workspaceRoot is null ? "열린 프로젝트가 없습니다." : "Git 저장소가 아닙니다."
             : $"{changes.Branch} · {changes.Root}";
@@ -271,18 +270,32 @@ public partial class MainWindow
 
     private void RefreshGitChanges(object sender, RoutedEventArgs e) => RefreshGitStatus();
 
-    private void SwitchExplorerTab(object sender, RoutedEventArgs e)
+    // The group below the solution explorer has tabs of its own: "Git Changes", "Properties" and,
+    // once a commit is chosen in a "Git Repository" tab, "Git Commit".
+    private void SwitchLowerTab(object sender, RoutedEventArgs e)
     {
         // The first Checked event arrives while the XAML is still loading.
-        if (GitPane is null)
+        if (CommitPane is null)
             return;
 
-        var git = GitTab.IsChecked == true;
-        GitPane.Visibility = git ? Visibility.Visible : Visibility.Collapsed;
-        SolutionPane.Visibility = git ? Visibility.Collapsed : Visibility.Visible;
-        ExplorerTitle.Text = git ? GitTitle : ExplorerName;
-        if (git)
+        ShowLowerPane();
+        if (GitTab.IsChecked == true)
             RefreshGitStatus();
+        // An empty "Properties" tab takes the file that is selected in the explorer.
+        else if (PropertiesTab.IsChecked == true && FilePropertiesPane.Content is null &&
+                 SolutionTree.SelectedItem is ExplorerNode node && HasFileProperties(node))
+            ShowFileProperties(node);
+    }
+
+    private void ShowLowerPane()
+    {
+        var properties = PropertiesTab.IsChecked == true;
+        var commit = CommitTab.IsChecked == true;
+        var filled = FilePropertiesPane.Content is not null;
+        GitPane.Visibility = properties || commit ? Visibility.Collapsed : Visibility.Visible;
+        CommitPane.Visibility = commit ? Visibility.Visible : Visibility.Collapsed;
+        FilePropertiesPane.Visibility = properties && filled ? Visibility.Visible : Visibility.Collapsed;
+        PropertiesHint.Visibility = properties && !filled ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // Runs one git operation at a time and refreshes the badges and lists afterwards.
@@ -424,7 +437,105 @@ public partial class MainWindow
     private void RememberGitFolder(object sender, ContextMenuEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: GitFolder folder, ContextMenu: { } menu })
+        {
             menu.Tag = folder;
+            // "Stage" for a directory of "Changes" and of "Unversioned": what it holds is not staged yet.
+            // and "Unstage" for one of "Staged Changes".
+            foreach (var item in menu.Items.OfType<MenuItem>().Where(item => item.Tag is "Stage" or "Unstage"))
+            {
+                item.Visibility = folder.Section == "Staged Changes" == item.Tag is "Unstage" ? Visibility.Visible : Visibility.Collapsed;
+                item.IsEnabled = !gitBusy;
+            }
+            // "Undo Changes" for a directory of "Changes" alone.
+            foreach (var item in menu.Items.OfType<MenuItem>().Where(item => item.Tag is "Undo"))
+            {
+                item.Visibility = folder.Section == "Changes" ? Visibility.Visible : Visibility.Collapsed;
+                item.IsEnabled = !gitBusy;
+            }
+        }
+    }
+
+    // Discards the changes of the files the directory row of "Changes" has below it, as the tree
+    // shows them: asked once for all of them.
+    private async void UndoGitFolder(object sender, RoutedEventArgs e)
+    {
+        var item = (MenuItem)sender;
+        if ((item.DataContext as GitFolder ?? (item.Parent as ContextMenu)?.Tag as GitFolder) is not { } folder ||
+            gitChanges is not { } changes || gitBusy || folder.Section != "Changes")
+            return;
+        var hide = hideGoTests && IsGoProject;
+        var prefix = folder.Path + "\\";
+        var targets = changes.Files
+            .Where(file => !file.Staged && file.Section == folder.Section && (!hide || !IsGoTest(file)) &&
+                           (file.Directory + "\\").StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (targets.Count == 0)
+        {
+            Status.Text = $"{folder.Path} · 되돌릴 파일이 없습니다.";
+            return;
+        }
+        var deleted = targets.Count(target => target.Untracked);
+        var prompt = $"{folder.Path} 디렉터리에 있는 {targets.Count}개 파일의 변경 내용을 버립니다." +
+            (deleted > 0 ? $" 그중 추적되지 않는 {deleted}개 파일은 삭제됩니다." : "") +
+            " 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?";
+        if (!ThemedQuestion.Confirm(this, "Undo Changes", prompt))
+            return;
+        foreach (var target in targets)
+        {
+            if (closing)
+                return;
+            await UndoGitChangeAsync(changes.Root, target, confirmed: true);
+        }
+    }
+
+    // Takes the staged files the directory row of "Staged Changes" has below it out of the index.
+    private async void UnstageGitFolder(object sender, RoutedEventArgs e)
+    {
+        var item = (MenuItem)sender;
+        if ((item.DataContext as GitFolder ?? (item.Parent as ContextMenu)?.Tag as GitFolder) is not { } folder ||
+            gitChanges is not { } changes || gitBusy || folder.Section != "Staged Changes")
+            return;
+        var prefix = folder.Path + "\\";
+        var targets = changes.Staged
+            .Where(file => (file.Directory + "\\").StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (targets.Count == 0)
+        {
+            Status.Text = $"{folder.Path} · 스테이징을 취소할 파일이 없습니다.";
+            return;
+        }
+        // One after the other, as a renamed file is two entries; the first that fails ends it.
+        await RunGitAsync("Unstage", $"{folder.Path}의 {targets.Count}개 파일의 스테이징을 취소하는 중…", async () =>
+        {
+            foreach (var target in targets)
+            {
+                var result = await GitStatus.UnstageAsync(changes.Root, target, CancellationToken.None);
+                if (!result.Succeeded)
+                    return result;
+            }
+            return (true, "");
+        });
+    }
+
+    // Stages the files the directory row has below it: those of its own section ("Changes" or
+    // "Unversioned") in it and in the directories under it, as the tree shows them.
+    private async void StageGitFolder(object sender, RoutedEventArgs e)
+    {
+        var item = (MenuItem)sender;
+        if ((item.DataContext as GitFolder ?? (item.Parent as ContextMenu)?.Tag as GitFolder) is not { } folder ||
+            gitChanges is not { } changes || gitBusy || folder.Section == "Staged Changes")
+            return;
+        var hide = hideGoTests && IsGoProject;
+        var prefix = folder.Path + "\\";
+        var paths = changes.Files
+            .Where(file => !file.Staged && file.Section == folder.Section && (!hide || !IsGoTest(file)) &&
+                           (file.Directory + "\\").StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(file => file.RelativePath).ToList();
+        if (paths.Count == 0)
+        {
+            Status.Text = $"{folder.Path} · 스테이징할 파일이 없습니다.";
+            return;
+        }
+        await RunGitAsync("Stage", $"{folder.Path}의 {paths.Count}개 파일을 스테이징하는 중…",
+            () => GitStatus.StageAsync(changes.Root, paths, CancellationToken.None));
     }
 
     private void IgnoreGitFolder(object sender, RoutedEventArgs e)
@@ -510,8 +621,7 @@ public partial class MainWindow
                 var prompt = $"선택한 {targets.Count}개 파일의 변경 내용을 버립니다." +
                     (deleted > 0 ? $" 그중 추적되지 않는 {deleted}개 파일은 삭제됩니다." : "") +
                     " 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?";
-                if (MessageBox.Show(this, prompt, "Undo Changes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                        MessageBoxResult.No) != MessageBoxResult.Yes)
+                if (!ThemedQuestion.Confirm(this, "Undo Changes", prompt))
                     return;
                 foreach (var target in targets)
                 {
@@ -557,8 +667,28 @@ public partial class MainWindow
             {
                 Reload = () => ReadRepositoryCommitsAsync(root),
                 Squash = selected => SquashCommitsAsync(root, selected),
-                Push = commit => PushCommitsAsync(root, commit)
+                Push = commit => PushCommitsAsync(root, commit),
+                Chosen = commit => ShowCommitDetails(root, commit),
+                SelectionCounted = (selected, all) => Status.Text = $"커밋 {selected}개 선택 · 전체 {all}개"
             });
+    }
+
+    // "Initialize a local Git repository" of the solution: git init in its directory.
+    private async void InitializeGitRepository(object sender, RoutedEventArgs e)
+    {
+        if (gitBusy || ((MenuItem)sender).Tag is not ExplorerNode { PathHint: { } solutionPath })
+            return;
+        var directory = Path.GetDirectoryName(Path.GetFullPath(solutionPath))!;
+        if (GitStatus.IsInRepository(directory))
+        {
+            Status.Text = "이미 Git 저장소 안에 있습니다.";
+            return;
+        }
+        var hadIgnore = File.Exists(Path.Combine(directory, ".gitignore"));
+        var (succeeded, _) = await RunGitAsync("Git init", "Git 저장소를 만드는 중…",
+            () => GitStatus.InitializeAsync(directory, CancellationToken.None));
+        if (succeeded && !closing)
+            Status.Text = $"Git 저장소를 만들었습니다{(hadIgnore ? "" : " (.gitignore 추가)")} · {directory}";
     }
 
     // Shows the push window for the history up to the commit; true when it was pushed.
@@ -684,8 +814,9 @@ public partial class MainWindow
         ShowToolTab("History", change.FullPath, new HistoryView(commits));
     }
 
-    // An untracked file has nothing to compare with, and a conflict is not a two-way diff.
-    private static bool CanCompare(GitChange change) => !change.Untracked && change.Code != "U";
+    // A conflict is not a two-way diff. A new file (untracked, as all are in a repository just made)
+    // is compared with nothing: all of it shows as added.
+    private static bool CanCompare(GitChange change) => change.Code != "U" && (!change.Untracked || File.Exists(change.FullPath));
 
     // Enter on a change runs Compare with Unmodified.
     private async void HandleGitChangeKey(object sender, KeyEventArgs e)
@@ -868,8 +999,7 @@ public partial class MainWindow
         var prompt = change.Untracked
             ? $"{change.Name} 파일을 삭제합니다. 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?"
             : $"{change.Name}의 변경 내용을 버립니다. 이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?";
-        if (!confirmed && MessageBox.Show(this, prompt, "Undo Changes", MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (!confirmed && !ThemedQuestion.Confirm(this, "Undo Changes", prompt))
             return;
 
         var (succeeded, _) = await RunGitAsync("Undo Changes", "변경 내용을 되돌리는 중…",

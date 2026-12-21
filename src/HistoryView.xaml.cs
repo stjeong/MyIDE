@@ -9,6 +9,12 @@ public partial class HistoryView : UserControl, IToolTabView
     {
         InitializeComponent();
         Commits.ItemsSource = commits;
+        Commits.SelectionChanged += (_, _) =>
+        {
+            SelectionCounted?.Invoke(Commits.SelectedItems.Count, Commits.Items.Count);
+            if (Commits.SelectedItems.Count == 1 && Commits.SelectedItem is GitCommit commit)
+                Chosen?.Invoke(commit);
+        };
         PreviewKeyDown += async (_, e) =>
         {
             if (e.Key != System.Windows.Input.Key.F5 || Reload is null)
@@ -18,6 +24,14 @@ public partial class HistoryView : UserControl, IToolTabView
             await RefreshAsync();
         };
     }
+
+    // Told how many commits are selected, and of how many, each time the selection changes.
+    internal Action<int, int>? SelectionCounted { get; init; }
+
+    // Told the commit when one alone is selected: the view of a whole repository shows its details.
+    internal Action<GitCommit>? Chosen { get; init; }
+
+    internal bool CanRefresh => Reload is not null;
 
     // Reads the list again for F5; null when it cannot be read, which leaves the list as it is.
     internal Func<Task<IReadOnlyList<GitCommit>?>>? Reload { get; init; }
@@ -76,14 +90,23 @@ public partial class HistoryView : UserControl, IToolTabView
             if (await Reload!() is not { } commits)
                 return;
 
-            // The commit that was selected stays selected if it is still in the list.
-            var selected = (Commits.SelectedItem as GitCommit)?.Id;
+            // The commits that were selected stay selected if they are still in the list, and the
+            // one the keyboard was on keeps it.
+            var selected = Commits.SelectedItems.Cast<GitCommit>().Select(commit => commit.Id).ToHashSet();
+            var current = (Commits.SelectedItem as GitCommit)?.Id;
+            var focused = Commits.IsKeyboardFocusWithin;
             Commits.ItemsSource = commits;
-            if (commits.FirstOrDefault(commit => commit.Id == selected) is { } same)
+            foreach (var commit in commits.Where(commit => selected.Contains(commit.Id)))
+                Commits.SelectedItems.Add(commit);
+            if (commits.FirstOrDefault(commit => commit.Id == current) is { } same)
             {
-                Commits.SelectedItem = same;
                 Commits.ScrollIntoView(same);
+                Commits.UpdateLayout();
+                if (focused)
+                    (Commits.ItemContainerGenerator.ContainerFromItem(same) as ListViewItem)?.Focus();
             }
+            else if (focused)
+                Commits.Focus();
         }
         finally
         {
@@ -92,6 +115,20 @@ public partial class HistoryView : UserControl, IToolTabView
     }
 
     public void FocusView() => Commits.Focus();
+
+    // After the newest commit was replaced by another: the list read again, with the new one selected.
+    internal async Task ReloadWithNewestSelectedAsync()
+    {
+        if (Reload is null)
+            return;
+        await RefreshAsync();
+        if (Commits.Items.Count > 0)
+        {
+            Commits.SelectedItems.Clear();
+            Commits.SelectedItem = Commits.Items[0];
+            Commits.ScrollIntoView(Commits.Items[0]);
+        }
+    }
 
     // GridView columns do not stretch; Message takes what the others leave so tags reach the right edge.
     private void FitMessageColumn(object sender, SizeChangedEventArgs e)

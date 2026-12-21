@@ -14,7 +14,8 @@ internal static partial class RunEnvironmentDialog
     private static partial Regex SafeDirectory();
 
     // existing: the one to change, null to add. taken: the names of the others.
-    public static RunEnvironment? Edit(Window owner, FolderProjectType project, RunEnvironment? existing, IReadOnlyCollection<string> taken)
+    public static RunEnvironment? Edit(Window owner, FolderProjectType project, string projectDirectory, RunEnvironment? existing,
+        IReadOnlyCollection<string> taken)
     {
         var go = project == FolderProjectType.Go;
         var tool = go ? "Go executable" : "Python interpreter";
@@ -46,6 +47,15 @@ internal static partial class RunEnvironmentDialog
             VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, ToolTip = "conda 환경 목록을 읽는 중입니다."
         };
         System.Windows.Automation.AutomationProperties.SetName(condaBusy, "conda 목록 읽는 중");
+        // The list of a distribution is kept once read; this reads it again.
+        var condaRefresh = new Button
+        {
+            Content = new TextBlock { Text = "\uE72C", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13 },
+            Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "conda 환경 목록 새로 고침"
+        };
+        ((TextBlock)condaRefresh.Content).SetResourceReference(TextBlock.ForegroundProperty, "BrushEDF0F6");
+        System.Windows.Automation.AutomationProperties.SetName(condaRefresh, "conda 목록 새로 고침");
         var askedConda = 0;
         var host = Box(existing?.Host ?? "", "Host");
         var port = Box((existing?.Port ?? 22).ToString(), "Port");
@@ -74,7 +84,7 @@ internal static partial class RunEnvironmentDialog
         Row("Type", type, null);
         Row("Distribution", distribution, RunEnvironmentType.Wsl);
         if (!go)
-            Row("conda", new StackPanel { Orientation = Orientation.Horizontal, Children = { conda, condaBusy } }, RunEnvironmentType.Wsl);
+            Row("conda", new StackPanel { Orientation = Orientation.Horizontal, Children = { conda, condaRefresh, condaBusy } }, RunEnvironmentType.Wsl);
         Row("Host", host, RunEnvironmentType.Ssh);
         Row("Port", port, RunEnvironmentType.Ssh);
         Row("User", user, RunEnvironmentType.Ssh);
@@ -86,8 +96,12 @@ internal static partial class RunEnvironmentDialog
         var toolField = new StackPanel { Children = { toolRow, hint } };
         Row(tool, toolField, null);
 
+        condaRefresh.Click += (_, _) => LookForConda(refresh: true);
+        var terminal = new Button { Content = "터미널로 열기", Padding = new Thickness(10, 4, 10, 4), ToolTip = "지금 입력된 실행 환경으로 터미널을 엽니다." };
         var ok = new Button { Content = "확인", MinWidth = 78, Padding = new Thickness(10, 4, 10, 4), IsDefault = true };
         var cancel = new Button { Content = "취소", MinWidth = 78, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
+        var decide = new StackPanel { Orientation = Orientation.Horizontal, Children = { ok, cancel } };
+        DockPanel.SetDock(decide, Dock.Right);
         var window = new Window
         {
             Title = existing is null ? "실행 환경 추가" : "실행 환경 편집", Owner = owner, SizeToContent = SizeToContent.WidthAndHeight,
@@ -99,10 +113,10 @@ internal static partial class RunEnvironmentDialog
                 Children =
                 {
                     grid, failure,
-                    new StackPanel
+                    new DockPanel
                     {
-                        Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                        Margin = new Thickness(0, 16, 0, 0), Children = { ok, cancel }
+                        LastChildFill = false, Margin = new Thickness(0, 16, 0, 0),
+                        Children = { terminal, decide }
                     }
                 }
             }
@@ -165,7 +179,7 @@ internal static partial class RunEnvironmentDialog
             conda.SelectedIndex = mine + 1;
             fillingConda = false;
         }
-        async void LookForConda()
+        async void LookForConda(bool refresh = false)
         {
             if (go)
                 return;
@@ -175,11 +189,15 @@ internal static partial class RunEnvironmentDialog
                 condaBusy.Visibility = Visibility.Collapsed;
                 return;
             }
-            condaBusy.Visibility = Visibility.Visible;
+            var known = !refresh && PosixText.CondaEnvironmentsKnown(
+                distribution.SelectedItem is string chosenNow && chosenNow != defaultDistribution ? chosenNow : "");
+            condaBusy.Visibility = known ? Visibility.Collapsed : Visibility.Visible;
+            condaRefresh.IsEnabled = known;
             var named = distribution.SelectedItem is string picked && picked != defaultDistribution ? picked : "";
-            var found = await Task.Run(() => PosixText.CondaEnvironments(named));
+            var found = await Task.Run(() => PosixText.CondaEnvironments(named, refresh));
             if (turn != askedConda)
                 return;
+            condaRefresh.IsEnabled = true;
             condaBusy.Visibility = Visibility.Collapsed;
             FillConda(found);
         }
@@ -255,6 +273,13 @@ internal static partial class RunEnvironmentDialog
                 window.Close();
             }
         };
+        terminal.Click += (_, _) =>
+        {
+            failure.Visibility = Visibility.Collapsed;
+            if (Read(forTerminal: true) is { } there &&
+                RunTerminal.Open(projectDirectory, new RunConfiguration { Name = "terminal" }, there, toolFirst: true) is { } problem)
+                Fail(problem, terminal);
+        };
         window.ShowDialog();
         return result;
 
@@ -299,13 +324,16 @@ internal static partial class RunEnvironmentDialog
             failure.Visibility = Visibility.Collapsed;
         }
 
-        RunEnvironment? Read()
+        // forTerminal: only to open a terminal there, which needs no name.
+        RunEnvironment? Read(bool forTerminal = false)
         {
             var chosen = (RunEnvironmentType)Math.Max(0, type.SelectedIndex);
             var named = name.Text.Trim();
+            if (forTerminal && named.Length == 0)
+                named = (string)type.SelectedItem;
             if (named.Length == 0)
                 return Fail("이름을 입력하세요.", name);
-            if (taken.Contains(named, StringComparer.OrdinalIgnoreCase))
+            if (!forTerminal && taken.Contains(named, StringComparer.OrdinalIgnoreCase))
                 return Fail($"같은 이름의 실행 환경이 이미 있습니다: {named}", name);
             var number = 22;
             if (chosen == RunEnvironmentType.Ssh)

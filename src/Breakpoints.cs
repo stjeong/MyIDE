@@ -15,7 +15,8 @@ using ICSharpCode.AvalonEdit.Rendering;
 namespace MyIDE;
 
 // Condition: an expression of the program's language; the breakpoint only stops when it holds. Null: always.
-internal sealed record Breakpoint(int Line, string? Condition);
+// Disabled: it is kept and shown, but the program does not stop at it.
+internal sealed record Breakpoint(int Line, string? Condition, bool Disabled = false);
 
 // The breakpoints of every file and the line a debugged program is stopped at. Those of a folder
 // project are kept in its .myide directory.
@@ -81,6 +82,13 @@ internal static class Breakpoints
     public static void Remove(string path, int line)
     {
         Set(path, Of(path).Where(item => item.Line != line).ToList());
+        ReloadEditors();
+    }
+
+    // Switches one on or off, from outside the editor of its file.
+    public static void SetEnabled(string path, int line, bool enabled)
+    {
+        Set(path, Of(path).Select(item => item.Line == line ? item with { Disabled = !enabled } : item).ToList());
         ReloadEditors();
     }
 
@@ -157,6 +165,7 @@ internal static class Breakpoints
 internal sealed class BreakpointSupport : IBackgroundRenderer
 {
     private static readonly Brush DotBrush = Frozen(Color.FromRgb(0xDB, 0x5C, 0x5C));
+    private static readonly Pen HollowPen = FrozenPen(Color.FromRgb(0xDB, 0x5C, 0x5C));
     private static readonly Brush LineBrush = Frozen(Color.FromArgb(0x48, 0xC7, 0x54, 0x50));
     private static readonly Brush ArrowBrush = Frozen(Color.FromRgb(0xF2, 0xC8, 0x2E));
     private static readonly Pen ArrowPen = FrozenPen(Color.FromRgb(0x4A, 0x3B, 0x00));
@@ -168,6 +177,7 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
         // The line it was in before the last change of the text.
         public int Line { get; set; } = anchor.Line;
         public string? Condition { get; set; } = condition;
+        public bool Disabled { get; set; }
     }
 
     private readonly TextEditor editor;
@@ -182,7 +192,7 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
         foreach (var item in Breakpoints.Of(path))
         {
             if (item.Line <= editor.Document.LineCount)
-                marks.Add(new Mark(CreateAnchor(item.Line), item.Condition));
+                marks.Add(new Mark(CreateAnchor(item.Line), item.Condition) { Disabled = item.Disabled });
         }
 
         margin = new Margin(this);
@@ -353,7 +363,7 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
         foreach (var item in Breakpoints.Of(path))
         {
             if (item.Line <= editor.Document.LineCount)
-                marks.Add(new Mark(CreateAnchor(item.Line), item.Condition));
+                marks.Add(new Mark(CreateAnchor(item.Line), item.Condition) { Disabled = item.Disabled });
         }
         Redraw();
     }
@@ -368,7 +378,7 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
     private void Publish()
     {
         marks.RemoveAll(mark => mark.Anchor.IsDeleted);
-        Breakpoints.Set(path, marks.Select(mark => new Breakpoint(mark.Anchor.Line, mark.Condition)));
+        Breakpoints.Set(path, marks.Select(mark => new Breakpoint(mark.Anchor.Line, mark.Condition, mark.Disabled)));
         Redraw();
     }
 
@@ -387,7 +397,7 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
         foreach (var line in textView.VisualLines)
         {
             var number = line.FirstDocumentLine.LineNumber;
-            var brush = number == current ? CurrentBrush : Find(number) is not null ? LineBrush : null;
+            var brush = number == current ? CurrentBrush : Find(number) is { Disabled: false } ? LineBrush : null;
             if (brush is not null)
             {
                 drawingContext.DrawRectangle(brush, null,
@@ -424,12 +434,16 @@ internal sealed class BreakpointSupport : IBackgroundRenderer
                 {
                     var radius = Math.Min(size * 0.45, RenderSize.Width / 2);
                     var center = new Point(RenderSize.Width / 2, top + view.DefaultLineHeight / 2);
-                    drawingContext.DrawEllipse(DotBrush, null, center, radius, radius);
+                    // One that is switched off: only the ring.
+                    if (mark.Disabled)
+                        drawingContext.DrawEllipse(null, HollowPen, center, radius - 0.5, radius - 0.5);
+                    else
+                        drawingContext.DrawEllipse(DotBrush, null, center, radius, radius);
                     if (mark.Condition is not null)
                     {
                         var sign = new FormattedText("?", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                             new Typeface(face.FontFamily, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal),
-                            size * 0.72, Brushes.White, dpi);
+                            size * 0.72, mark.Disabled ? DotBrush : Brushes.White, dpi);
                         drawingContext.DrawText(sign, new Point(center.X - sign.Width / 2, center.Y - sign.Height / 2));
                     }
                 }

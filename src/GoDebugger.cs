@@ -322,7 +322,7 @@ internal sealed class DapDebugger : IDebugSession
     private Task SendBreakpointsAsync(string file, IEnumerable<Breakpoint> breakpoints) => RequestAsync("setBreakpoints", new
     {
         source = new { path = ToRemote(file) },
-        breakpoints = breakpoints.Select(item => new Dictionary<string, object?>
+        breakpoints = breakpoints.Where(item => !item.Disabled).Select(item => new Dictionary<string, object?>
         {
             ["line"] = item.Line, ["condition"] = item.Condition ?? ""
         }).ToArray()

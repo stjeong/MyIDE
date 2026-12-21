@@ -88,6 +88,88 @@ internal static class GitStatus
         return states;
     }
 
+    // Whether the directory is in a working tree already.
+    public static bool IsInRepository(string directory) => FindRoot(Path.GetFullPath(directory), []) is not null;
+
+    // Makes a repository in the directory, with a .gitignore of the usual entries when it has none.
+    public static async Task<(bool Succeeded, string Message)> InitializeAsync(string directory, CancellationToken token)
+    {
+        var result = Describe(await RunAsync(directory, null, token, "init"));
+        if (!result.Succeeded)
+            return result;
+        try
+        {
+            var ignore = Path.Combine(directory, ".gitignore");
+            if (!File.Exists(ignore))
+                await File.WriteAllTextAsync(ignore, DefaultIgnore.ReplaceLineEndings("\n"), new System.Text.UTF8Encoding(false), token);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return (false, $"저장소는 만들었지만 .gitignore를 쓰지 못했습니다.\n{error.Message}");
+        }
+        return result;
+    }
+
+    private const string DefaultIgnore = """
+        # Build results
+        [Bb]in/
+        [Oo]bj/
+        [Dd]ebug/
+        [Rr]elease/
+        x64/
+        x86/
+        [Aa][Rr][Mm]64/
+        publish/
+        artifacts/
+
+        # Visual Studio, Rider, VS Code
+        .vs/
+        .idea/
+        .vscode/
+        *.user
+        *.suo
+        *.userprefs
+        *.sln.docstates
+
+        # NuGet
+        *.nupkg
+        *.snupkg
+        packages/
+        project.lock.json
+
+        # C++
+        *.obj
+        *.pdb
+        *.ilk
+        *.ipch
+        *.pch
+        *.tlog
+        *.VC.db
+        *.VC.opendb
+
+        # Go, Python
+        __pycache__/
+        *.py[cod]
+        .venv/
+        venv/
+        requirements.txt
+        *.test
+        *.out
+
+        # Logs, temporary and local files
+        *.log
+        *.tmp
+        *.bak
+        *.swp
+        .env
+        .env.*
+        .claude.conv.*
+        /.myide
+        Thumbs.db
+        .DS_Store
+
+        """;
+
     private static string? FindRoot(string? directory, Dictionary<string, string?> roots)
     {
         if (directory is null)
@@ -177,6 +259,26 @@ internal static class GitStatus
                 return Describe(added);
         }
         return Describe(await RunAsync(root, message, token, "commit", "-F", "-"));
+    }
+
+    // Whether the commit is the one the current branch is at.
+    public static async Task<bool> IsHeadAsync(string root, string commit, CancellationToken token) =>
+        await ReadOutputAsync(root, token, "rev-parse", "HEAD") is { } head &&
+        await ReadOutputAsync(root, token, "rev-parse", $"{commit}^{{commit}}") is { } other && head.Trim() == other.Trim();
+
+    // Whether a branch of a remote holds the commit, as far as the last fetch knows.
+    public static async Task<bool> IsPushedAsync(string root, string commit, CancellationToken token) =>
+        await ReadOutputAsync(root, token, "branch", "-r", "--contains", commit) is { } branches &&
+        !string.IsNullOrWhiteSpace(branches);
+
+    // Gives the last commit of the current branch another message. What is staged stays staged and
+    // is not taken into the commit; the author and the date of the commit stay as they were.
+    public static async Task<(bool Succeeded, string Message)> AmendMessageAsync(string root, string commit,
+        string message, CancellationToken token)
+    {
+        if (!await IsHeadAsync(root, commit, token))
+            return (false, "현재 브랜치의 마지막 커밋이 아닙니다. 그 사이에 커밋이 바뀌었으면 목록을 새로 고치세요.");
+        return Describe(await RunAsync(root, message, token, "commit", "--amend", "--only", "--allow-empty", "-F", "-"));
     }
 
     // Commits that touched the file, newest first, following renames; null when git fails.
@@ -345,6 +447,19 @@ internal static class GitStatus
             "--format=%h%x1f%an%x1f%aI%x1f%D%x1f%s%x1e", .. range]) is { } log ? ParseLog(log) : null;
     }
 
+    // The commits of the branch of the remote that the history up to the given commit does not hold, newest
+    // first, as far as the last fetch knows: after a squash or an amend of pushed commits these are the old
+    // ones, and a push has to replace them. Empty when the push is a fast-forward or the branch is new.
+    public static async Task<IReadOnlyList<GitCommit>> ReadReplacedAsync(string root, string remote, string branch,
+        string commit, CancellationToken token)
+    {
+        var known = $"refs/remotes/{remote}/{branch}";
+        if (await RunAsync(root, null, token, "rev-parse", "--verify", "--quiet", known) is not { ExitCode: 0 })
+            return [];
+        return await ReadOutputAsync(root, token, "log", "-n", "500", "--abbrev=8", "--decorate-refs=refs/tags",
+            "--format=%h%x1f%an%x1f%aI%x1f%D%x1f%s%x1e", $"{commit}..{known}") is { } log ? ParseLog(log) : [];
+    }
+
     // The files a commit changed; null when git fails.
     public static async Task<IReadOnlyList<CommitFile>?> ReadCommitFilesAsync(string root, string commit,
         CancellationToken token)
@@ -377,6 +492,19 @@ internal static class GitStatus
     public static async Task<(bool Succeeded, string Message)> StageAsync(string root, GitChange change,
         CancellationToken token) =>
         Describe(await RunAsync(root, null, token, "add", "--", change.RelativePath));
+
+    // Several files at once, a hundred to a command so that its line stays short enough.
+    public static async Task<(bool Succeeded, string Message)> StageAsync(string root, IReadOnlyList<string> relativePaths,
+        CancellationToken token)
+    {
+        foreach (var part in relativePaths.Chunk(100))
+        {
+            var result = Describe(await RunAsync(root, null, token, ["add", "--", .. part]));
+            if (!result.Succeeded)
+                return result;
+        }
+        return (true, "");
+    }
 
     public static async Task<(bool Succeeded, string Message)> UnstageAsync(string root, GitChange change,
         CancellationToken token)

@@ -168,16 +168,195 @@ internal static class StartupDialogs
     // The "디버그" page: what is started, with which arguments, where and in which environment.
     // needsProgram: the project builds no program, so one is named to start it. Problem says on
     // the page why what is written cannot be used.
-    private static (Grid Page, Func<DebugSettings> Collect, Action Focus, Action<string> Problem) DebugPage(Func<Window> window, string project,
+    // At its left the sets of settings kept for the configuration: the one chosen there is the one
+    // shown, and the one used when the project is started.
+    private static (Grid Page, Func<DebugProfiles> Collect, Action Focus, Action<string> Problem) DebugPage(Func<Window> window, string project,
+        DebugProfiles current, string directory, bool needsProgram)
+    {
+        var items = current.Items.ToList();
+        var list = new ListBox { MinWidth = 140, MaxWidth = 220 };
+        list.SetResourceReference(Control.BackgroundProperty, "Brush151922");
+        list.SetResourceReference(Control.ForegroundProperty, "BrushEDF0F6");
+        list.SetResourceReference(Control.BorderBrushProperty, "BrushControlBorder");
+        System.Windows.Automation.AutomationProperties.SetName(list, "Debug settings");
+        var host = new Grid { Margin = new Thickness(14, 0, 0, 0) };
+        Func<DebugSettings> collect = () => DebugSettings.Empty;
+        Action focus = () => { };
+        Action<string> problem = _ => { };
+        var shown = -1;
+        var filling = false;
+
+        // What the boxes show goes back to the set they were filled from.
+        void Keep()
+        {
+            if (shown >= 0 && shown < items.Count)
+                items[shown] = collect() with { Name = items[shown].Name };
+        }
+        void Show(int index)
+        {
+            shown = index;
+            var (form, collectForm, focusForm, problemForm) = DebugForm(window, project, items[index], directory, needsProgram);
+            host.Children.Clear();
+            host.Children.Add(form);
+            (collect, focus, problem) = (collectForm, focusForm, problemForm);
+        }
+        void Fill(int select)
+        {
+            filling = true;
+            try
+            {
+                list.ItemsSource = items.Select(item => item.Name).ToList();
+                list.SelectedIndex = select;
+            }
+            finally
+            {
+                filling = false;
+            }
+            Show(select);
+            list.ScrollIntoView(list.SelectedItem);
+        }
+        string Unique(string name, int except = -1)
+        {
+            var unique = name;
+            for (var number = 2; items.Where((_, index) => index != except)
+                     .Any(item => StringComparer.OrdinalIgnoreCase.Equals(item.Name, unique)); number++)
+                unique = $"{name} {number}";
+            return unique;
+        }
+        list.SelectionChanged += (_, _) =>
+        {
+            if (filling || list.SelectedIndex < 0 || list.SelectedIndex == shown)
+                return;
+            Keep();
+            Show(list.SelectedIndex);
+        };
+
+        static Button Small(string glyph, string tip, string name)
+        {
+            var button = new Button
+            {
+                Content = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12 },
+                Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 6, 4, 0), ToolTip = tip
+            };
+            System.Windows.Automation.AutomationProperties.SetName(button, name);
+            return button;
+        }
+        var add = Small("\uE710", "새 디버그 설정 추가", "Add");
+        var copy = Small("\uE8C8", "선택한 디버그 설정 복제", "Duplicate");
+        var rename = Small("\uE8AC", "이름 바꾸기 (F2)", "Rename");
+        var delete = Small("\uE74D", "선택한 디버그 설정 삭제", "Delete");
+        add.Click += (_, _) =>
+        {
+            if (AskName(window(), "새 디버그 설정", Unique("Profile")) is not { } name)
+                return;
+            Keep();
+            items.Add(DebugSettings.Empty with { Name = Unique(name) });
+            Fill(items.Count - 1);
+            focus();
+        };
+        copy.Click += (_, _) =>
+        {
+            Keep();
+            if (AskName(window(), "디버그 설정 복제", Unique(items[shown].Name)) is not { } name)
+                return;
+            items.Insert(shown + 1, items[shown] with { Name = Unique(name), Environment = [.. items[shown].Environment] });
+            Fill(shown + 1);
+        };
+        void Rename()
+        {
+            if (AskName(window(), "디버그 설정 이름 바꾸기", items[shown].Name) is not { } name)
+                return;
+            Keep();
+            items[shown] = items[shown] with { Name = Unique(name, shown) };
+            Fill(shown);
+        }
+        rename.Click += (_, _) => Rename();
+        delete.Click += (_, _) =>
+        {
+            // The last one is not taken away: it is emptied.
+            if (items.Count == 1)
+                items[0] = DebugSettings.Empty with { Name = DebugProfiles.DefaultName };
+            else
+                items.RemoveAt(shown);
+            Fill(Math.Min(shown, items.Count - 1));
+        };
+        list.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.F2)
+            {
+                e.Handled = true;
+                Rename();
+            }
+        };
+        list.MouseDoubleClick += (_, _) => Rename();
+
+        var title = new TextBlock { Text = "디버그 설정 목록", Margin = new Thickness(0, 0, 0, 6) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Children = { add, copy, rename, delete } };
+        var side = new DockPanel();
+        DockPanel.SetDock(title, Dock.Top);
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        side.Children.Add(title);
+        side.Children.Add(buttons);
+        side.Children.Add(list);
+        var page = new Grid();
+        page.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(host, 1);
+        page.Children.Add(side);
+        page.Children.Add(host);
+        Fill(Math.Clamp(current.Active, 0, items.Count - 1));
+
+        return (page, () =>
+        {
+            Keep();
+            return new DebugProfiles([.. items], shown);
+        }, () => focus(), text => problem(text));
+    }
+
+    // A name for a set of debug settings; null when cancelled or left empty.
+    private static string? AskName(Window owner, string title, string current)
+    {
+        string? result = null;
+        var box = new TextBox { Text = current, Padding = new Thickness(4), MinWidth = 280 };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Name");
+        var ok = Button("확인");
+        ok.IsDefault = true;
+        var cancel = Button("취소");
+        cancel.IsCancel = true;
+        var window = Create(owner, title, new StackPanel
+        {
+            Margin = new Thickness(16),
+            Children = { new TextBlock { Text = "이름:", Margin = new Thickness(0, 0, 0, 6) }, box, Buttons(ok, cancel) }
+        });
+        ok.Click += (_, _) =>
+        {
+            if (box.Text.Trim().Length == 0)
+                return;
+            result = box.Text.Trim();
+            window.Close();
+        };
+        window.Loaded += (_, _) =>
+        {
+            box.Focus();
+            box.SelectAll();
+        };
+        window.ShowDialog();
+        return result;
+    }
+
+    // The boxes of one set of debug settings.
+    private static (Grid Page, Func<DebugSettings> Collect, Action Focus, Action<string> Problem) DebugForm(Func<Window> window, string project,
         DebugSettings current, string directory, bool needsProgram)
     {
         var executable = new TextBox { Text = current.Executable, Padding = new Thickness(4) };
         var arguments = new TextBox
         {
             Text = current.Arguments, Padding = new Thickness(4), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MinLines = 3, MaxLines = 3,
-            VerticalContentAlignment = VerticalAlignment.Top
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalContentAlignment = VerticalAlignment.Top
         };
+        // Room for three lines, by a height of the box itself: MinLines and MaxLines size the text
+        // inside, which then stands in the middle of a box that is made higher.
+        arguments.MinHeight = Math.Ceiling(arguments.FontSize * arguments.FontFamily.LineSpacing * 3) + 12;
         // The debuggers, as they are named in the list.
         (DebuggerType Type, string Name)[] debuggers =
         [
@@ -302,7 +481,6 @@ internal static class StartupDialogs
         };
         grid.Loaded += (_, _) =>
         {
-            arguments.MaxLines = int.MaxValue;
             variablesView.MaxHeight = double.PositiveInfinity;
         };
 
@@ -407,12 +585,12 @@ internal static class StartupDialogs
     // it needs a program. Gives null when cancelled; else the debug settings of the configurations
     // that were shown, by ProjectDebugSettings.KeyOf, after the changed properties were written to
     // the project file (Changed: whether any were).
-    public static (Dictionary<string, DebugSettings> Debug, bool Changed)? EditProperties(Window owner, string project,
+    public static (Dictionary<string, DebugProfiles> Debug, bool Changed)? EditProperties(Window owner, string project,
         string projectPath, IReadOnlyList<SolutionConfiguration> configurations, BuildConfiguration? selected,
-        Func<BuildConfiguration, BuildConfiguration> projectConfiguration, Func<BuildConfiguration?, DebugSettings> debugOf,
+        Func<BuildConfiguration, BuildConfiguration> projectConfiguration, Func<BuildConfiguration?, DebugProfiles> debugOf,
         bool needsProgram, bool requireProgram, bool showDebug)
     {
-        (Dictionary<string, DebugSettings>, bool)? result = null;
+        (Dictionary<string, DebugProfiles>, bool)? result = null;
         Window? window = null;
         var failure = new TextBlock { Margin = new Thickness(0, 10, 0, 0), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         failure.SetResourceReference(TextBlock.ForegroundProperty, "BrushF0606A");
@@ -434,7 +612,7 @@ internal static class StartupDialogs
             unreadable = error.Message;
         }
         var text = read?.Text ?? "";
-        var debugs = new Dictionary<string, DebugSettings>(StringComparer.OrdinalIgnoreCase);
+        var debugs = new Dictionary<string, DebugProfiles>(StringComparer.OrdinalIgnoreCase);
         var directory = Path.GetDirectoryName(projectPath) ?? "";
 
         var generalTab = new RadioButton { Content = "일반", Style = PageTab.Value, GroupName = "ProjectPropertiesPage", IsChecked = !showDebug };
@@ -457,7 +635,7 @@ internal static class StartupDialogs
         // The pages of the configuration shown, and what reads them.
         BuildConfiguration? shown = null, shownProject = null;
         Func<Dictionary<string, string>> collectGeneral = () => [];
-        Func<DebugSettings> collectDebug = () => DebugSettings.Empty;
+        Func<DebugProfiles> collectDebug = () => DebugProfiles.Of(null);
         Action focusDebug = () => { };
         Action<string> debugProblem = _ => { };
         void Show(BuildConfiguration? configuration)
@@ -631,7 +809,7 @@ internal static class StartupDialogs
             if (!Keep())
                 return;
             // The configuration that is to be run names its program.
-            if (required is not null && debugs.GetValueOrDefault(required) is not { Executable.Length: > 0 })
+            if (required is not null && debugs.GetValueOrDefault(required) is not { Current.Executable.Length: > 0 })
             {
                 if (ProjectDebugSettings.KeyOf(shown) != required)
                 {

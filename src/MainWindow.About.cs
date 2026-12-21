@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -12,8 +13,9 @@ public partial class MainWindow
     // The version of the csproj, without what the build adds after it: "0.1.125+commit".
     private static readonly string AppVersion = ReadVersion();
 
-    // What the title bar begins with: "MyIDE 0.1.155".
+    // What the title bar begins with: "MyIDE 0.1.155 (PID 1234)". The process id tells the windows apart.
     private static string AppTitle => (AppVersion.Length > 0 ? $"MyIDE {AppVersion}" : "MyIDE") +
+        $" (PID {Environment.ProcessId})" +
         (newerRelease is { } release ? $" (새 버전 {release.Name} 있음)" : "");
 
     private static string ReadVersion()
@@ -27,6 +29,46 @@ public partial class MainWindow
     private void ShowAbout(object sender, RoutedEventArgs e)
     {
         var version = AppVersion;
+
+        // The path of the program as a link to its directory. In a read-only text box: a long path is
+        // scrolled in it and copied from it, and does not make the window wider.
+        var exe = Environment.ProcessPath ?? "";
+        var path = new TextBox
+        {
+            Text = exe, IsReadOnly = true, IsReadOnlyCaretVisible = false, BorderThickness = new Thickness(0), Padding = new Thickness(0),
+            Background = Brushes.Transparent, Margin = new Thickness(0, 2, 0, 0), MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left,
+            TextWrapping = TextWrapping.NoWrap, TextDecorations = TextDecorations.Underline, Cursor = System.Windows.Input.Cursors.Hand,
+            Foreground = new SolidColorBrush(settings.DarkTheme ? Color.FromRgb(0x6C, 0xB6, 0xFF) : Color.FromRgb(0x0B, 0x5C, 0xC4)),
+            ToolTip = "프로그램이 있는 디렉터리 열기", Visibility = exe.Length > 0 ? Visibility.Visible : Visibility.Collapsed
+        };
+        System.Windows.Automation.AutomationProperties.SetName(path, "EXE 경로");
+        void OpenDirectory()
+        {
+            if (Path.GetDirectoryName(exe) is not { Length: > 0 } directory)
+                return;
+            try
+            {
+                using var started = System.Diagnostics.Process.Start(FolderCommand(directory, exe));
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+            {
+                Status.Text = $"디렉터리를 열 수 없습니다: {error.Message}";
+            }
+        }
+        // A click opens it; a drag that selected part of the path is for copying, and opens nothing.
+        path.PreviewMouseLeftButtonUp += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            if (path.SelectionLength == 0)
+                OpenDirectory();
+        });
+        path.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key is System.Windows.Input.Key.Enter or System.Windows.Input.Key.Space)
+            {
+                args.Handled = true;
+                OpenDirectory();
+            }
+        };
 
         var close = new Button
         {
@@ -52,10 +94,10 @@ public partial class MainWindow
                     },
                     new TextBlock
                     {
-                        Text = $"{RuntimeInformation.FrameworkDescription} · {RuntimeInformation.ProcessArchitecture}\n{Environment.ProcessPath}",
+                        Text = $"{RuntimeInformation.FrameworkDescription} · {RuntimeInformation.ProcessArchitecture}",
                         Margin = new Thickness(0, 12, 0, 0), Opacity = 0.7, TextWrapping = TextWrapping.Wrap, MaxWidth = 420
                     },
-                    close
+                    path, close
                 }
             }
         };

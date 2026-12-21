@@ -130,7 +130,7 @@ public partial class MainWindow
                 if (tab.Tag is EditorTab document)
                     SaveEditorFile(document);
             },
-            (_, args) => args.CanExecute = tab.Tag is EditorTab { Editor.IsModified: true }));
+            (_, args) => args.CanExecute = tab.Tag is EditorTab document && CanSaveEditorFile(document)));
         window.CommandBindings.Add(new CommandBinding(CloseEditorCommand, (_, _) => CloseEditor(tab)));
         window.InputBindings.Add(new KeyBinding(ApplicationCommands.Save, Key.S, ModifierKeys.Control));
         window.CommandBindings.Add(new CommandBinding(RunCommand, RunProject, CanRunProject));
@@ -363,11 +363,12 @@ public partial class MainWindow
 
     private void CloseOtherTabs(TabItem keep)
     {
-        foreach (var tab in EditorTabs.Items.OfType<TabItem>().Where(tab => tab != keep).ToArray())
+        // Also the tabs that were moved out into windows of their own.
+        foreach (var tab in AllTabs().Where(tab => tab != keep).ToArray())
         {
             CloseEditor(tab);
             // Still there: the user cancelled at the question about unsaved changes.
-            if (EditorTabs.Items.Contains(tab))
+            if (EditorTabs.Items.Contains(tab) || floatingTabs.ContainsKey(tab))
                 break;
         }
         EditorTabs.SelectedItem = keep;
@@ -388,6 +389,15 @@ public partial class MainWindow
         UpdateEditorVisibility();
         Activate();
         FocusTabContent(tab);
+        // Once more when the tab shows its content here: before that there is nothing that takes
+        // the keyboard, and the keys of the content (F11 of a diff) would find it without focus.
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!ReferenceEquals(EditorTabs.SelectedItem, tab) || floatingTabs.ContainsKey(tab))
+                return;
+            Activate();
+            FocusTabContent(tab);
+        }, System.Windows.Threading.DispatcherPriority.Input);
         CommandManager.InvalidateRequerySuggested();
     }
 

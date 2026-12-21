@@ -60,11 +60,21 @@ public partial class RunConfigurationsWindow : Window
         Form.DataContext = selected;
         if (!ReferenceEquals(selected, variablesOf))
             ShowVariables(selected);
-        RemoveButton.IsEnabled = CopyButton.IsEnabled = selected is not null;
+        RemoveButton.IsEnabled = CopyButton.IsEnabled = TerminalButton.IsEnabled = selected is not null;
         ApplyButton.IsEnabled = Current().Serialize() != saved;
     }
 
     private void SelectionChanged(object sender, RoutedEventArgs e) => Refresh();
+
+    // With what the window shows for the configuration, saved or not.
+    private void OpenTerminal(object sender, RoutedEventArgs e)
+    {
+        if (List.SelectedItem is not RunConfiguration item)
+            return;
+        var environment = RunEnvironments.Read(directory).Current;
+        if (RunTerminal.Open(directory, item, environment) is { } problem)
+            MessageBox.Show(this, problem, $"터미널 실행 - {environment.Name}", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
 
     // The environment variables of the configuration shown, a row of name and value for each as on
     // the debug page of a project's properties. One empty row is always the last: writing into it

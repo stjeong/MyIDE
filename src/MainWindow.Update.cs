@@ -89,14 +89,13 @@ public partial class MainWindow
             if (release is null)
             {
                 Status.Text = "최신 버전을 확인할 수 없습니다.";
-                MessageBox.Show(this, $"GitHub({UpdateRepository})에서 릴리스를 확인할 수 없습니다.", "MyIDE",
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                ThemedQuestion.Tell(this, "최신 버전 업데이트", $"GitHub({UpdateRepository})에서 릴리스를 확인할 수 없습니다.");
                 return;
             }
             if (!Version.TryParse(AppVersion, out var current) || release.Version <= current)
             {
                 Status.Text = "최신 버전입니다.";
-                MessageBox.Show(this, $"현재 버전 {AppVersion}이 최신입니다.", "MyIDE", MessageBoxButton.OK, MessageBoxImage.Information);
+                ThemedQuestion.Tell(this, "최신 버전 업데이트", $"현재 버전 {AppVersion}이 최신입니다.");
                 return;
             }
 
@@ -197,7 +196,7 @@ public partial class MainWindow
             if (!closing)
             {
                 Status.Text = "업데이트 실패";
-                MessageBox.Show(this, error.Message, "MyIDE", MessageBoxButton.OK, MessageBoxImage.Error);
+                ThemedQuestion.Tell(this, "최신 버전 업데이트", "업데이트하지 못했습니다.", error.Message);
             }
         }
         finally

@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     {
         recentSolutions = new RecentSolutions(Path.Combine(settingsDirectory, "recent-solutions.json"));
         settingsPath = Path.Combine(settingsDirectory, "settings.json");
+        AppLog.Start(Path.Combine(settingsDirectory, "myide.log"));
         settings = AppSettings.Load(settingsPath);
         ApplyTabSettings();
         // The XAML looks its colors up by name, so they have to exist before it loads.
@@ -39,6 +40,8 @@ public partial class MainWindow : Window
         WatchExplorerFilter();
         Title = AppTitle;
         SourceInitialized += (_, _) => Theme.ApplyTitleBar(this);
+        SourceInitialized += (_, _) => FollowDeskInfoTheme();
+        AcceptFileDrops();
         PreviewKeyDown += DebugKeyDown;
         PreviewKeyDown += (_, e) =>
         {
@@ -48,7 +51,7 @@ public partial class MainWindow : Window
                 ShowFindInFiles();
             }
         };
-        DarkThemeMenu.IsChecked = settings.DarkTheme;
+        ShowThemeChoice();
         EditorTabs.SelectionChanged += (_, e) =>
         {
             // Not what a list inside a tab selects; and once the tab has its file and project.
@@ -66,6 +69,13 @@ public partial class MainWindow : Window
         DpiChanged += (_, _) => InvalidateDpiLayout();
         Loaded += OpenStartupSolution;
         Loaded += (_, _) => StartUpdateChecks();
+        Loaded += (_, _) => StartExternalChangeChecks();
+        // What the status bar tells of that failed is kept in the log, and so is what nobody handled.
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
+            ?.AddValueChanged(Status, (_, _) => AppLog.Status(Status.Text));
+        Dispatcher.UnhandledException += (_, args) => AppLog.Error("처리되지 않은 예외", args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => AppLog.Error("처리되지 않은 예외 (종료)", args.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, args) => AppLog.Error("관찰되지 않은 작업 예외", args.Exception);
         ListenForExitAll();
         // Commits, checkouts and external edits happen while another window is active.
         Activated += (_, _) => RefreshGitStatus();
@@ -122,7 +132,7 @@ public partial class MainWindow : Window
     private void ShowSettings(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsWindow(settings.OpenLastSolutionOnStartup, settings.DarkTheme, SyntaxColors(),
-            settings.TabSize, settings.InsertSpaces) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem };
+            settings.TabSize, settings.InsertSpaces) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts };
         if (dialog.ShowDialog() != true)
             return;
 
@@ -130,7 +140,8 @@ public partial class MainWindow : Window
         var updated = settings with
         {
             OpenLastSolutionOnStartup = dialog.OpenLastSolution, TabSize = dialog.TabSize, InsertSpaces = dialog.InsertSpaces,
-            UseMsBuildServer = dialog.UseMsBuildServer, TrackActiveItem = dialog.TrackActiveItem
+            UseMsBuildServer = dialog.UseMsBuildServer, TrackActiveItem = dialog.TrackActiveItem,
+            AllowXsltScripts = dialog.AllowXsltScripts
         };
         updated = settings.DarkTheme ? updated with { DarkColors = colors } : updated with { LightColors = colors };
         try
@@ -166,10 +177,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ToggleDarkTheme(object sender, RoutedEventArgs e)
+    private void SaveTheme()
     {
-        settings = settings with { DarkTheme = DarkThemeMenu.IsChecked };
-        ApplyTheme();
         try
         {
             settings.Save(settingsPath);
@@ -323,6 +332,7 @@ public partial class MainWindow : Window
             InitializeWorkspaceTree(solution.Root, savedState);
             WindowPlacement.Restore(solution.Root.PathHint!, this);
             activeSolution = solution;
+            editorsNotRestored = solution.Root.PathHint;
             LoadStartupProject();
             UpdateExplorerName();
             SetSolutionConfigurations(solution.Configurations, savedState);
@@ -365,6 +375,8 @@ public partial class MainWindow : Window
             token.ThrowIfCancellationRequested();
             RestoreExplorerSelection(SolutionTree.IsKeyboardFocusWithin);
             pendingSelection = null;
+            await RestoreOpenEditorsAsync(solution.Root.PathHint!, token);
+            token.ThrowIfCancellationRequested();
             Status.Text = $"{solution.Projects.Count}개 C# 프로젝트 · 읽기 실패 {failures}개";
             // The list of a solution opened before is not this one's.
             ResetProblems();
@@ -410,8 +422,7 @@ public partial class MainWindow : Window
     private void UpdateExplorerName()
     {
         ExplorerTab.Content = ExplorerName;
-        if (GitTab.IsChecked != true)
-            ExplorerTitle.Text = ExplorerName;
+        ExplorerTitle.Text = ExplorerName;
         if (floatingWindow is { } window)
             window.Title = ExplorerName;
     }
@@ -433,6 +444,11 @@ public partial class MainWindow : Window
         if (SolutionOf(path) is not { } resolved)
             return;
         path = resolved;
+        if (IsTextDocument(path))
+        {
+            await OpenEditorAsync(path, null);
+            return;
+        }
         if (workspaceRoot is not null || solutionLoad is not null)
         {
             var answer = ThemedQuestion.Ask(this, "MyIDE", "새로운 MyIDE 창을 띄워 여시겠습니까?", path);
@@ -463,9 +479,14 @@ public partial class MainWindow : Window
             await OpenProjectAsync(path);
     }
 
-    // A directory opens as a folder project, anything else as a solution file.
+    // A Markdown file is not a project: it opens as text in an editor, beside whatever is open.
+    private static bool IsTextDocument(string path) =>
+        Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase) && File.Exists(path);
+
+    // A directory opens as a folder project, a Markdown file in an editor, anything else as a solution file.
     private Task OpenProjectAsync(string path) =>
         Directory.Exists(path) ? LoadFolderAsync(path, null)
+        : IsTextDocument(path) ? OpenEditorAsync(Path.GetFullPath(path), null)
         : SolutionOf(path) is { } solution ? LoadSolutionAsync(solution) : Task.CompletedTask;
 
     // What is opened for the path: for a project file the solution that has it, found in the
@@ -507,6 +528,7 @@ public partial class MainWindow : Window
             var stateSaved = SaveWorkspaceTree();
             activeSolution = null;
             folderProject = project;
+            editorsNotRestored = project.StatePath;
             Breakpoints.Open(project.Directory);
             OpenWatches(project.Directory);
             CppIndex.SetHome(project.Directory);
@@ -528,7 +550,9 @@ public partial class MainWindow : Window
             if (!RestoreExplorerSelection(focus: true))
                 FocusSolutionTree(root);
             pendingSelection = null;
-            Status.Text = $"{project.Name} · {project.Type} 프로젝트 · 파일 {files}개";
+            await RestoreOpenEditorsAsync(project.StatePath, token);
+            token.ThrowIfCancellationRequested();
+            Status.Text = $"{project.Name} · {project.TypeName} · 파일 {files}개";
             if (!historySaved)
                 Status.Text += " · 최근 프로젝트 저장 실패";
             if (!stateSaved)
@@ -568,7 +592,7 @@ public partial class MainWindow : Window
     private async void ShowRunConfigurationName()
     {
         var project = folderProject;
-        var stored = project is null ? null : RunConfigurations.Read(project.Directory);
+        var stored = project is { HasLanguage: true } ? RunConfigurations.Read(project.Directory) : null;
         var selected = stored?.Items.FirstOrDefault(item => item.Name.Length > 0 && item.Name == stored.Selected);
         hasRunConfiguration = stored is { Items.Count: > 0 };
         UpdateDebugUi();
@@ -596,7 +620,7 @@ public partial class MainWindow : Window
 
     private void EditRunConfigurations(object sender, RoutedEventArgs e)
     {
-        if (folderProject is not { } project)
+        if (folderProject is not { HasLanguage: true } project)
             return;
 
         var dialog = new RunConfigurationsWindow(project.Directory, project.Type) { Owner = this };
@@ -608,8 +632,9 @@ public partial class MainWindow : Window
 
     private void SetSolutionConfigurations(IReadOnlyList<SolutionConfiguration> configurations, WorkspaceState? state)
     {
-        // A solution has its build configurations there, a Python folder its run configurations.
-        var python = folderProject is not null;
+        // A solution has its build configurations there, a folder of a language its run configurations;
+        // a Git repository has neither.
+        var python = folderProject is { HasLanguage: true };
         SolutionToolbar.Visibility = activeSolution is null && !python ? Visibility.Collapsed : Visibility.Visible;
         SolutionBar.Visibility = activeSolution is null ? Visibility.Collapsed : Visibility.Visible;
         // The run and debug buttons are for both; the run configuration only for a folder project.

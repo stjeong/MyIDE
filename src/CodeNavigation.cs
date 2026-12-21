@@ -17,18 +17,32 @@ internal static class CodeNavigation
     internal sealed record Definition(string Path, int Start, int Length);
 
     // One of the two is set.
-    internal sealed record Result(Definition? Target, string? Message);
+    // External: the symbol is defined in an assembly; its source has to be fetched or decompiled.
+    internal sealed record Result(Definition? Target, string? Message, MetadataSource.Symbol? External = null);
 
     private sealed record Parsed(DateTime Stamp, CSharpParseOptions Options, SyntaxTree Tree);
 
     private static readonly ConcurrentDictionary<string, Parsed> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public static Task<Result> FindAsync(string path, string text, int offset, IReadOnlyList<SourceFile> project,
-        IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, CancellationToken token) =>
-        Task.Run(() => Find(path, text, offset, project, others, symbols, token), token);
+    // references: the assemblies the project is compiled against, asked for only when the symbol is
+    // not in the sources of the project. They are read as they are on disk at that moment, so what
+    // a build has just written is what is looked at.
+    public static async Task<Result> FindAsync(string path, string text, int offset, IReadOnlyList<SourceFile> project,
+        IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, Func<Task<IReadOnlyList<string>?>>? references,
+        CancellationToken token)
+    {
+        symbols = [.. symbols];
+        var first = await Task.Run(() => Find(path, text, offset, project, others, symbols, null, token), token);
+        if (first.Final || references is null || await references().WaitAsync(token) is not { Count: > 0 } paths)
+            return first.Result;
+        var second = await Task.Run(() => Find(path, text, offset, project, others, symbols, paths, token), token);
+        // References that could not tell more (a project that is not restored) leave the first answer.
+        return second.Final || first.Result.External is null ? second.Result : first.Result;
+    }
 
-    private static Result Find(string path, string text, int offset, IReadOnlyList<SourceFile> project,
-        IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, CancellationToken token)
+    // Final: the symbol was found in the sources, or there is no name; other assemblies cannot change it.
+    private static (Result Result, bool Final) Find(string path, string text, int offset, IReadOnlyList<SourceFile> project,
+        IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, IReadOnlyList<string>? references, CancellationToken token)
     {
         var options = CSharpEditorSupport.CreateParseOptions(symbols);
         var current = CSharpSyntaxTree.ParseText(text, options, path, cancellationToken: token);
@@ -38,11 +52,13 @@ internal static class CodeNavigation
         if (!word.IsKind(SyntaxKind.IdentifierToken) && offset > 0)
             word = root.FindToken(offset - 1);
         if (!word.IsKind(SyntaxKind.IdentifierToken) || word.Parent is not { } node)
-            return new Result(null, "커서 위치에 이동할 수 있는 이름이 없습니다.");
+            return (new Result(null, "커서 위치에 이동할 수 있는 이름이 없습니다."), true);
 
+        var metadata = references?.Select(MetadataSource.ReferenceTo).OfType<MetadataReference>().ToArray();
         var trees = project.Where(file => !Same(file.Path, path))
             .Select(file => Parse(file, options, token)).OfType<SyntaxTree>().Append(current).ToArray();
-        var compilation = CSharpCompilation.Create("Navigation", trees, CSharpEditorSupport.MetadataReferences,
+        var compilation = CSharpCompilation.Create("Navigation", trees,
+            metadata is { Length: > 0 } ? metadata : CSharpEditorSupport.MetadataReferences,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));
         var model = compilation.GetSemanticModel(current);
         var symbol = model.GetDeclaredSymbol(node, token);
@@ -59,10 +75,17 @@ internal static class CodeNavigation
             // At a declaration itself the other parts are the interesting ones, as for a partial class.
             var target = locations.FirstOrDefault(location => !IsAt(location, path, word)) ?? locations.FirstOrDefault();
             if (target is not null)
-                return new Result(new Definition(target.SourceTree!.FilePath, target.SourceSpan.Start,
-                    target.SourceSpan.Length), null);
+                return (new Result(new Definition(target.SourceTree!.FilePath, target.SourceSpan.Start,
+                    target.SourceSpan.Length), null), true);
             if (symbol.ContainingAssembly is { } assembly && !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly))
-                return new Result(null, $"'{symbol.Name}'은(는) 소스가 없는 {assembly.Name} 어셈블리에 정의되어 있습니다.");
+            {
+                // The assembly of another project of the solution: its source is here.
+                if (MetadataSource.MayBeBuiltHere((compilation.GetMetadataReference(assembly) as PortableExecutableReference)?.FilePath) &&
+                    SourceOf(symbol, others.Select(file => Parse(file, options, token)).OfType<SyntaxTree>(), token) is { } source)
+                    return (new Result(new Definition(source.SyntaxTree!.FilePath, source.SpanStart, source.Span.Length), null), true);
+                return (new Result(null, $"'{symbol.Name}'은(는) 소스가 없는 {assembly.Name} 어셈블리에 정의되어 있습니다.",
+                    MetadataSource.Describe(symbol, compilation)), references is not null);
+            }
         }
 
         var name = word.ValueText;
@@ -75,10 +98,59 @@ internal static class CodeNavigation
             .OrderBy(found => found.IsMethod == called ? 0 : 1)
             .ThenBy(found => found.IsType ? 0 : 1)
             .ToArray();
-        return declarations.Length > 0
+        return (declarations.Length > 0
             ? new Result(new Definition(declarations[0].Tree.FilePath, declarations[0].Name.SpanStart,
                 declarations[0].Name.Span.Length), null)
-            : new Result(null, $"'{name}'의 정의를 찾지 못했습니다.");
+            : new Result(null, $"'{name}'의 정의를 찾지 못했습니다."), false);
+    }
+
+    // The declaration, in the sources given, of a symbol that was read from an assembly: the same
+    // name in the same type and namespace; of overloads the one with as many parameters.
+    private static SyntaxToken? SourceOf(ISymbol symbol, IEnumerable<SyntaxTree> trees, CancellationToken token)
+    {
+        var constructor = symbol is IMethodSymbol { MethodKind: MethodKind.Constructor or MethodKind.StaticConstructor };
+        var type = symbol as INamedTypeSymbol ?? symbol.ContainingType;
+        if (type is null)
+            return null;
+        var name = symbol is INamedTypeSymbol || constructor ? type.Name : symbol.Name;
+        var space = type.ContainingNamespace is { IsGlobalNamespace: false } found ? found.ToDisplayString() : "";
+        var parameters = (symbol as IMethodSymbol)?.Parameters.Length;
+        SyntaxToken? best = null;
+        foreach (var tree in trees)
+        {
+            foreach (var (_, word, isType, _) in Declarations(tree, name, token))
+            {
+                var node = word.Parent!;
+                if (node is VariableDeclaratorSyntax)
+                    node = node.Parent!.Parent!;
+                var holder = isType ? node : node.Ancestors().FirstOrDefault(at => at is BaseTypeDeclarationSyntax);
+                if (isType != symbol is INamedTypeSymbol || holder is null || !IsType(holder, type) ||
+                    string.Join(".", holder.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(at => at.Name.ToString())) != space)
+                    continue;
+                if (node is not MethodDeclarationSyntax method || method.ParameterList.Parameters.Count == parameters)
+                    return word;
+                best ??= word;
+            }
+        }
+        // A constructor that is not written, or one whose declaration was not told apart: the type.
+        return best ?? (constructor ? SourceOf(type, trees, token) : null);
+
+        static bool IsType(SyntaxNode node, INamedTypeSymbol type)
+        {
+            for (var at = type; ; at = at.ContainingType, node = node.Parent!)
+            {
+                var identifier = node switch
+                {
+                    BaseTypeDeclarationSyntax declared => declared.Identifier.ValueText,
+                    DelegateDeclarationSyntax declared => declared.Identifier.ValueText,
+                    _ => null
+                };
+                if (identifier != at.Name)
+                    return false;
+                if (at.ContainingType is null)
+                    return node.Parent is not BaseTypeDeclarationSyntax;
+            }
+        }
     }
 
     private static ISymbol? Normalize(ISymbol? symbol) => (symbol switch

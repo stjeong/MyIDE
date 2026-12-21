@@ -17,9 +17,9 @@ public partial class MainWindow
 
     private void ShowRunEnvironment()
     {
-        var shown = folderProject is null ? Visibility.Collapsed : Visibility.Visible;
+        var shown = folderProject is { HasLanguage: true } ? Visibility.Visible : Visibility.Collapsed;
         RunEnvironmentLabel.Visibility = RunEnvironmentButton.Visibility = AddRunEnvironmentButton.Visibility = shown;
-        if (folderProject is not { } project)
+        if (folderProject is not { HasLanguage: true } project)
             return;
         var stored = RunEnvironments.Read(project.Directory);
         RunEnvironmentName.Text = stored.Current.Name;
@@ -45,7 +45,7 @@ public partial class MainWindow
         if (folderProject is not { } project)
             return;
         var stored = RunEnvironments.Read(project.Directory);
-        if (RunEnvironmentDialog.Edit(this, project.Type, null, [.. stored.Items.Select(item => item.Name)]) is not { } added ||
+        if (RunEnvironmentDialog.Edit(this, project.Type, project.Directory, null, [.. stored.Items.Select(item => item.Name)]) is not { } added ||
             !ReferenceEquals(folderProject, project))
             return;
         SaveRunEnvironments(project, new RunEnvironments([.. stored.Items, added], added.Name));
@@ -84,7 +84,7 @@ public partial class MainWindow
             var change = new MenuItem { Header = $"'{current.Name.Replace("_", "__")}' 편집…" };
             change.Click += (_, _) =>
             {
-                if (!ReferenceEquals(folderProject, project) || RunEnvironmentDialog.Edit(this, project.Type, current,
+                if (!ReferenceEquals(folderProject, project) || RunEnvironmentDialog.Edit(this, project.Type, project.Directory, current,
                         [.. stored.Items.Where(item => item.Name != current.Name).Select(item => item.Name)]) is not { } changed)
                     return;
                 SaveRunEnvironments(project, new RunEnvironments(
@@ -170,6 +170,10 @@ public partial class MainWindow
                 lines.Add($"export {key}={PosixText.Quote(value)}");
         }
         // The go of the environment is the one dlv and "go build" find first.
+        // The python of a conda environment: the environment is activated as "conda activate" does
+        // it, for what the program starts by name and for what the environment sets when activated.
+        if (!go && tool.LastIndexOf('/') is > 0 and var cut)
+            lines.AddRange(PosixText.CondaActivation(tool[..cut]));
         // No interpreter named: python3, and python where there is no python3.
         if (!go && environment.Executable.Length == 0)
             lines.Add("command -v python3 >/dev/null 2>&1 || python3() { python \"$@\"; }");

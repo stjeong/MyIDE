@@ -26,6 +26,19 @@ public partial class MainWindow
                 return;
             if (e.Key == Key.Delete && modifiers == ModifierKeys.None && JoinBlankLine(editor))
                 e.Handled = true;
+            else if (e.Key == Key.G && modifiers == ModifierKeys.Control)
+            {
+                // Ctrl+G: to the line that is asked for.
+                e.Handled = true;
+                if (ThemedQuestion.AskLine(System.Windows.Window.GetWindow(editor) ?? this, editor.TextArea.Caret.Line, editor.Document.LineCount) is { } line)
+                {
+                    editor.TextArea.ClearSelection();
+                    editor.TextArea.Caret.Position = new ICSharpCode.AvalonEdit.TextViewPosition(line, 1);
+                    editor.ScrollTo(line, 1);
+                    editor.TextArea.Caret.BringCaretToView();
+                }
+                editor.Focus();
+            }
             else if (e.Key == Key.F12 && modifiers == ModifierKeys.Shift &&
                      (IsCSharp(path) || PythonEditorSupport.Handles(path) || GoEditorSupport.Handles(path) ||
                       CppEditorSupport.Handles(path)))
@@ -48,7 +61,7 @@ public partial class MainWindow
             else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && GoEditorSupport.Handles(path))
             {
                 e.Handled = true;
-                await GoToTextDefinitionAsync(editor, path, GoEditorSupport.Handles, GoNavigation.Find);
+                await GoToTextDefinitionAsync(editor, path, GoEditorSupport.Handles, GoDefinitionFinder(path));
             }
             else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && CppEditorSupport.Of(editor) is { } cpp)
             {
@@ -162,11 +175,30 @@ public partial class MainWindow
             if (project is not null && projectSymbols.TryGetValue(project, out var evaluated))
                 symbols = await evaluated.WaitAsync(request.Token);
             var result = await CodeNavigation.FindAsync(path, editor.Text, editor.CaretOffset,
-                sources[true].ToArray(), sources[false].ToArray(), symbols, request.Token);
+                sources[true].ToArray(), sources[false].ToArray(), symbols,
+                project?.Path is { } projectPath
+                    ? () => MetadataSource.ReferencePathsAsync(projectPath, activeSolution?.Root.PathHint ?? projectPath) : null,
+                request.Token);
             if (closing || request.IsCancellationRequested)
                 return;
             if (result.Target is not { } target)
             {
+                // Defined in an assembly: the source from its source server, else decompiled.
+                if (result.External is { } external)
+                {
+                    Status.Text = $"{external.Display} · 어셈블리에서 소스를 찾는 중… (소스 서버 조회 또는 디컴파일)";
+                    var (found, reason) = await MetadataSource.FindAsync(external, project?.Path, activeSolution?.Root.PathHint, request.Token);
+                    if (closing || request.IsCancellationRequested)
+                        return;
+                    if (found is not null)
+                    {
+                        await ShowDefinitionAsync(editor, path, found.Path, found.Start, found.Length);
+                        Status.Text = found.Note;
+                        return;
+                    }
+                    Status.Text = reason ?? result.Message ?? "";
+                    return;
+                }
                 Status.Text = result.Message ?? "";
                 return;
             }
@@ -195,6 +227,9 @@ public partial class MainWindow
             if (await OpenPlainEditorAsync(targetPath) is not { } opened)
                 return;
             destination = opened.Editor;
+            // Source that was fetched or decompiled is only shown.
+            if (MetadataSource.IsGenerated(targetPath) || GoStandardLibrary.TargetOf(targetPath) is not null)
+                destination.IsReadOnly = true;
             // A pane with an older version has other offsets than the file: take the same name nearest to it.
             if (name is { Length: > 0 } && editor.Document != destination.Document)
                 start = Nearest(destination.Text, name, start);
@@ -240,6 +275,130 @@ public partial class MainWindow
             if (navigation == request)
                 navigation = null;
         }
+    }
+
+    // GoNavigation.Find with the packages that come with Go: their source is in the module cache,
+    // by the version of the go of the run configuration and by what the run environment builds for,
+    // and is fetched there when a package is looked into for the first time.
+    private Func<string, string, int, IReadOnlyList<string>, Func<string, string?>, PythonNavigation.Target?> GoDefinitionFinder(string path)
+    {
+        // A file of the cache says itself what it was written for.
+        var target = GoStandardLibrary.TargetOf(path);
+        var detect = target is null ? GoTargetDetector(path) : null;
+        var asked = false;
+        return (file, text, caret, files, read) =>
+        {
+            // The other files of its package are not files of the project.
+            if (GoStandardLibrary.TargetOf(file) is not null && GoStandardLibrary.PackageOf(file) is { } own)
+                files = [.. files.Union(Standard(own), StringComparer.OrdinalIgnoreCase)];
+            return GoNavigation.Find(file, text, caret, files, read, Standard);
+        };
+
+        IReadOnlyList<string> Standard(string importPath)
+        {
+            if (!asked)
+            {
+                asked = true;
+                target ??= detect?.Invoke();
+                if (target is null)
+                    Report("실행 환경의 Go 버전을 확인하지 못해 표준 패키지의 소스를 찾을 수 없습니다.", failed: true);
+            }
+            if (target is null)
+                return [];
+            try
+            {
+                return GoStandardLibrary.Files(target, importPath, message => Report(message, failed: false), CancellationToken.None);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                Report(error.Message, failed: true);
+                return [];
+            }
+        }
+
+        // Why it failed is said after "정의를 찾을 수 없습니다.", which the search ends with then.
+        void Report(string message, bool failed) => Dispatcher.BeginInvoke(() =>
+        {
+            if (!closing)
+                Status.Text = message;
+        }, failed ? DispatcherPriority.ContextIdle : DispatcherPriority.Normal);
+    }
+
+    // Asks the go that runs the project for its version and for what it builds: the go of the run
+    // environment in use (of the run configuration where the environment names none), on this
+    // computer, in WSL or over SSH. Made here, asked on another thread.
+    private Func<GoTarget?> GoTargetDetector(string path)
+    {
+        var project = folderProject is { Type: FolderProjectType.Go } ? folderProject : null;
+        var directory = project?.Directory ?? Path.GetDirectoryName(path) ?? "";
+        var environment = project is null ? RunEnvironment.ThisComputer : RunEnvironments.Read(directory).Current;
+        var stored = project is null ? null : RunConfigurations.Read(directory);
+        var configuration = stored?.Items.FirstOrDefault(item => item.Name.Length > 0 && item.Name == stored.Selected);
+        // GOOS and GOARCH of the configuration are what it builds for.
+        var variables = ParseEnvironment(configuration?.Environment ?? "")
+            .Where(pair => pair.Key is "GOOS" or "GOARCH" or "GOTOOLCHAIN" or "GOROOT" or "GOMODCACHE" or "GOPATH").ToList();
+        // A go of this computer, for where the module cache is here: that of the environment, or
+        // for an environment elsewhere that of the configuration or of the PATH.
+        var here = project is null || environment.Type != RunEnvironmentType.Local
+            ? configuration?.Interpreter.Trim() is { Length: > 0 } named
+                ? ResolveInterpreter(named, directory, "go")
+                : RunConfigurationsWindow.FindInterpreters(go: true).FirstOrDefault() ?? "go"
+            : "";
+        var local = project is null
+            ? RunConfigurationsWindow.FindInterpreters(go: true).FirstOrDefault() ?? "go"
+            : LocalTool(project, configuration, environment);
+        var remote = environment.Executable.Length > 0 ? environment.Executable : "go";
+        var module = Path.Combine(directory, "go.mod");
+        var key = string.Join('|', environment, environment.Type == RunEnvironmentType.Local ? local : remote, directory,
+            File.Exists(module) ? File.GetLastWriteTimeUtc(module).Ticks : 0, string.Join(';', variables));
+        const string question = "env GOVERSION GOOS GOARCH";
+
+        return () => GoStandardLibrary.Detect(key, () =>
+        {
+            if (environment.Type == RunEnvironmentType.Local)
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(local, question + " GOMODCACHE") { WorkingDirectory = Directory.Exists(directory) ? directory : "" };
+                foreach (var (name, value) in variables)
+                    start.Environment[name] = value;
+                return start;
+            }
+            var wsl = environment.Type == RunEnvironmentType.Wsl;
+            // Where the modules are there is of no use here.
+            var exports = string.Concat(variables.Where(pair => pair.Key is not ("GOMODCACHE" or "GOPATH") && (wsl || pair.Key != "GOROOT"))
+                .Select(pair => $"export {pair.Key}={PosixText.Quote(wsl ? PosixText.ValueForWsl(pair.Value) : pair.Value)}; "));
+            var there = wsl ? PosixText.ToWsl(directory) : environment.RemoteDirectory;
+            var script = $"{exports}cd {PosixText.QuotePath(there)} 2>/dev/null; {PosixText.QuotePath(remote)} {question}";
+            if (wsl)
+            {
+                var start = new System.Diagnostics.ProcessStartInfo("wsl.exe");
+                if (environment.Distribution.Length > 0)
+                {
+                    start.ArgumentList.Add("-d");
+                    start.ArgumentList.Add(environment.Distribution);
+                }
+                foreach (var word in new[] { "-e", "bash", "-lc", script })
+                    start.ArgumentList.Add(word);
+                return start;
+            }
+            var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            var ssh = new System.Diagnostics.ProcessStartInfo(Path.Combine(system, "OpenSSH", "ssh.exe") is var own && File.Exists(own) ? own : "ssh.exe");
+            // Without a question for a password, which nobody would see.
+            foreach (var word in new[] { "-o", "BatchMode=yes", "-o", "ConnectTimeout=8" })
+                ssh.ArgumentList.Add(word);
+            if (environment.Port != 22)
+            {
+                ssh.ArgumentList.Add("-p");
+                ssh.ArgumentList.Add(environment.Port.ToString());
+            }
+            if (environment.KeyFile.Length > 0)
+            {
+                ssh.ArgumentList.Add("-i");
+                ssh.ArgumentList.Add(environment.KeyFile);
+            }
+            ssh.ArgumentList.Add(environment.Target);
+            ssh.ArgumentList.Add($"bash -lc {PosixText.Quote(script)}");
+            return ssh;
+        }, () => GoStandardLibrary.LocalModCache(here.Length > 0 ? here : local, variables));
     }
 
     private static int Nearest(string text, string name, int offset)

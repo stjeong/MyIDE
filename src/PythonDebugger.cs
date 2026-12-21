@@ -229,7 +229,7 @@ internal sealed class PythonDebugger : IDebugSession, IDisposable
     private void BreakpointsChanged(string file) => SendBreakpoints(file, Breakpoints.Of(file));
 
     private void SendBreakpoints(string file, IEnumerable<Breakpoint> breakpoints) =>
-        Send(new { cmd = "breaks", file = ToRemote(file), lines = breakpoints.Select(item => new object?[] { item.Line, item.Condition }).ToArray() });
+        Send(new { cmd = "breaks", file = ToRemote(file), lines = breakpoints.Where(item => !item.Disabled).Select(item => new object?[] { item.Line, item.Condition }).ToArray() });
 
     private void Send(object message)
     {

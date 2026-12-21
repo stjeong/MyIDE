@@ -4,7 +4,8 @@ using System.Text.Json;
 
 namespace MyIDE;
 
-internal enum FolderProjectType { Python, Go }
+// Git: a repository opened for its files and history, of no programming language: nothing to run or build.
+internal enum FolderProjectType { Python, Go, Git }
 
 // A project that is a directory and everything below it, rather than a solution file.
 internal sealed record FolderProject(string Directory, FolderProjectType Type)
@@ -13,6 +14,12 @@ internal sealed record FolderProject(string Directory, FolderProjectType Type)
 
     // Kept out of the tree: the repository's own data and this program's notes about the folder.
     private static readonly string[] Hidden = [".git", ".myide"];
+
+    // Whether the project is of a language, and so has run configurations and environments.
+    public bool HasLanguage => Type != FolderProjectType.Git;
+
+    // What the user sees as the kind of the project.
+    public string TypeName => Type == FolderProjectType.Git ? "Git 저장소" : $"{Type} 프로젝트";
 
     public string Name => Path.GetFileName(Directory) is { Length: > 0 } name ? name : Directory;
 

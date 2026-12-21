@@ -27,6 +27,33 @@ namespace FxDebug
         [MTAThread]
         private static int Main(string[] args)
         {
+            // FxDebug --xslt XML XSLT OUTPUT [--scripts]: not a debugger at all, but the .NET Framework
+            // doing an XSLT transform for MyIDE, as it alone runs the scripts (msxsl:script) of a
+            // style sheet. What went wrong is written to the error stream, and the exit code is 1.
+            if (args.Length >= 4 && args[0] == "--xslt")
+            {
+                try
+                {
+                    var transform = new System.Xml.Xsl.XslCompiledTransform();
+                    transform.Load(args[2], new System.Xml.Xsl.XsltSettings(true, args.Contains("--scripts")), new System.Xml.XmlUrlResolver());
+                    using (var buffer = new MemoryStream())
+                    {
+                        using (var reader = System.Xml.XmlReader.Create(args[1], new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Ignore }))
+                            transform.Transform(reader, new System.Xml.Xsl.XsltArgumentList(), buffer);
+                        File.WriteAllBytes(args[3], buffer.ToArray());
+                    }
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    var style = error as System.Xml.Xsl.XsltException;
+                    var where = style != null && style.LineNumber > 0 ? " (" + Path.GetFileName(style.SourceUri ?? args[2]) + " " + style.LineNumber + "행)" : "";
+                    var bytes = Encoding.UTF8.GetBytes(where + ": " + (error.InnerException ?? error).Message);
+                    using (var errors = Console.OpenStandardError())
+                        errors.Write(bytes, 0, bytes.Length);
+                    return 1;
+                }
+            }
             var port = 4711;
             foreach (var argument in args)
             {

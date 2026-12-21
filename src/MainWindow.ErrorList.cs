@@ -422,6 +422,12 @@ public partial class MainWindow
             e.Handled = true;
             ShowProjectBuildLog(failed.Project);
         }
+        else if (ErrorList.SelectedItem is BuildProblem { IsProject: false } missing &&
+                 missing.Code.Equals("MSB9008", StringComparison.OrdinalIgnoreCase))
+        {
+            e.Handled = true;
+            SelectMissingReference(missing);
+        }
         else if (ErrorList.SelectedItem is BuildProblem { File: { } file } problem && File.Exists(file))
         {
             e.Handled = true;
@@ -429,7 +435,7 @@ public partial class MainWindow
             if (FindFileOfProject(file, problem.Projects.FirstOrDefault()) is { } chain)
             {
                 SelectExplorerChain(chain, focus: false);
-                await OpenEditorAsync(file, chain[^1].SourceProject);
+                await OpenEditorAsync(file, chain[^1].SourceProject, chosen: true);
                 if (closing)
                     return;
             }
@@ -437,9 +443,59 @@ public partial class MainWindow
         }
     }
 
+    // MSB9008, "the referenced project does not exist": the file it names is one of MSBuild, so the
+    // project the message speaks of is selected below "Dependencies" of the project that refers to it.
+    private void SelectMissingReference(BuildProblem problem)
+    {
+        if (workspaceRoot is not { } root)
+            return;
+        // A search shows copies of the nodes: the tree itself is shown again first.
+        if (ExplorerSearch.Text.Length > 0)
+            ExplorerSearch.Text = "";
+        if (ProjectChain([root]) is not { } chain)
+        {
+            Status.Text = $"{problem.Project} · 솔루션 탐색기에서 프로젝트를 찾지 못했습니다.";
+            return;
+        }
+        if (chain[^1].Children.FirstOrDefault(node => node is { IsDependency: true, IsFolder: true }) is { } dependencies)
+        {
+            chain.Add(dependencies);
+            // The message has the path as the project file wrote it; the file name is in it either way.
+            var named = dependencies.Children.Where(node => node.PathHint is { } path &&
+                problem.Message.Contains(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)).ToList();
+            var reference = named.FirstOrDefault(node => node.HasError) ?? named.FirstOrDefault()
+                ?? dependencies.Children.FirstOrDefault(node => node.HasError);
+            if (reference is not null)
+                chain.Add(reference);
+        }
+        var target = chain[^1];
+        // After the double click, which would take the focus back to the list.
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!closing && SelectExplorerChain(chain, focus: true))
+                Status.Text = target is { IsDependency: true, IsFolder: false }
+                    ? $"{target.Name} · 참조한 프로젝트가 없습니다. {target.PathHint}"
+                    : $"{problem.Project} · Dependencies에서 해당 참조를 찾지 못했습니다.";
+        }, System.Windows.Threading.DispatcherPriority.Input);
+
+        List<ExplorerNode>? ProjectChain(List<ExplorerNode> nodes)
+        {
+            var node = nodes[^1];
+            if (node.SourceProject is { } source && node.SolutionEntryId == source.Id)
+                return problem.Projects.Contains(node.Name, StringComparer.OrdinalIgnoreCase) ? nodes : null;
+            foreach (var child in node.Children)
+            {
+                if (ProjectChain([.. nodes, child]) is { } found)
+                    return found;
+            }
+            return null;
+        }
+    }
+
     // The nodes from the root down to the file in the explorer: where the project of that name has
     // it, or else the first place it is in. null when the tree does not have the file.
-    private List<ExplorerNode>? FindFileOfProject(string file, string? project, Guid? projectId = null)
+    // With projectFiles the node of a project or solution counts as the node of its own file.
+    private List<ExplorerNode>? FindFileOfProject(string file, string? project, Guid? projectId = null, bool projectFiles = false)
     {
         if (workspaceRoot is not { } root)
             return null;
@@ -453,7 +509,8 @@ public partial class MainWindow
             var node = chain[^1];
             if (node.SourceProject is { } source && node.SolutionEntryId == source.Id)
                 inProject = projectId is { } id ? source.Id == id : StringComparer.OrdinalIgnoreCase.Equals(node.Name, project);
-            if (IsFileNode(node) && StringComparer.OrdinalIgnoreCase.Equals(node.PathHint, file))
+            if ((IsFileNode(node) || projectFiles && !node.IsDependency && CanOpenInEditor(node)) &&
+                StringComparer.OrdinalIgnoreCase.Equals(node.PathHint, file))
             {
                 first ??= chain;
                 if (inProject)

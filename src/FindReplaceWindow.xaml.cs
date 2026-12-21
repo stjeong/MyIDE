@@ -7,7 +7,8 @@ namespace MyIDE;
 
 internal enum FindLookIn { EntireSolution, CurrentProject, CurrentDocument }
 
-internal enum FindAction { Next, Previous, Skip, All, Replace, ReplaceAll }
+// AllThenClose: Find All by the Enter key, after which the window goes away.
+internal enum FindAction { Next, Previous, Skip, All, Replace, ReplaceAll, AllThenClose }
 
 // The Find and Replace window. It only collects what to do; the main window does the searching.
 internal partial class FindReplaceWindow : Window
@@ -32,6 +33,9 @@ internal partial class FindReplaceWindow : Window
     public string ScopeName => ((ComboBoxItem)LookIn.SelectedItem).Content.ToString()!;
     public string FileTypeFilter => FileTypes.Text;
     public string ReplaceText => Replacement.Text;
+
+    // Which of the "찾기 결과" panes Find All fills: 0 to 2.
+    public int ResultPane => ResultPane3.IsChecked == true ? 2 : ResultPane2.IsChecked == true ? 1 : 0;
 
     public void ShowMessage(string text) => Message.Text = text;
 
@@ -71,15 +75,57 @@ internal partial class FindReplaceWindow : Window
 
         var replace = IsReplace;
         ReplacePart.Visibility = ReplaceButton.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
+        // Replace All lists nothing: the panes are those of Find All.
+        ResultPanePart.Visibility = replace ? Visibility.Collapsed : Visibility.Visible;
         PreviousButton.Visibility = replace ? Visibility.Collapsed : Visibility.Visible;
         AllButton.Content = replace ? "Replace _All" : "Find _All";
         AllButton.Tag = replace ? "ReplaceAll" : "All";
+        // Enter on "Find in Files" is Find All and closes the window (HandleKey). On "Replace in Files"
+        // it stays Find Next, as replacing everything is not to be done by a key pressed out of habit.
+        NextButton.IsDefault = replace;
     }
 
     private void ChangeTerm(object sender, TextChangedEventArgs e)
     {
         if (!updating)
             settings.Text = Term.Text;
+    }
+
+    // The terms searched for before, under the box: one is put into the box by choosing it.
+    private void ShowHistory(object sender, RoutedEventArgs e)
+    {
+        if (settings.History.Count == 0)
+        {
+            Message.Text = "최근 검색어가 없습니다.";
+            return;
+        }
+        var menu = new ContextMenu
+        {
+            PlacementTarget = Term, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            MinWidth = Term.ActualWidth + HistoryButton.ActualWidth + 4
+        };
+        foreach (var text in settings.History)
+        {
+            // A text block: as a string the header would take "_" for an access key.
+            var entry = new MenuItem { Header = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 480 } };
+            entry.Click += (_, _) =>
+            {
+                Term.Text = text;
+                Term.Focus();
+                Term.SelectAll();
+            };
+            menu.Items.Add(entry);
+        }
+        menu.IsOpen = true;
+    }
+
+    private void TermKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.System && e.SystemKey == Key.Down && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            e.Handled = true;
+            ShowHistory(sender, e);
+        }
     }
 
     private void ChangeOption(object sender, RoutedEventArgs e)
@@ -99,6 +145,13 @@ internal partial class FindReplaceWindow : Window
             e.Handled = true;
             Close();
         }
+        else if (e.Key == Key.Enter && !IsReplace && Keyboard.Modifiers == ModifierKeys.None &&
+                 Keyboard.FocusedElement is not System.Windows.Controls.Primitives.ButtonBase && !LookIn.IsDropDownOpen)
+        {
+            // A button in focus is pressed by Enter as ever; elsewhere it finds all and closes.
+            e.Handled = true;
+            await RunAsync(FindAction.AllThenClose);
+        }
         else if (e.Key == Key.F3)
         {
             e.Handled = true;
@@ -114,6 +167,8 @@ internal partial class FindReplaceWindow : Window
 
         busy = true;
         Message.Text = "";
+        // What a search is done for is kept, whether or not it is found.
+        settings.Remember(settings.Text);
         try
         {
             await run(action);

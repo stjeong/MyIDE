@@ -6,12 +6,18 @@
         Background="{DynamicResource Brush202633}" Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Segoe UI" FontSize="13">
     <DockPanel>
         <Border DockPanel.Dock="Bottom" BorderBrush="{DynamicResource Brush373F50}" BorderThickness="0,1,0,0" Padding="12,10">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <DockPanel LastChildFill="False">
+                <!-- A terminal in the run environment in use, with the variables and the working directory shown. -->
+                <Button x:Name="TerminalButton" DockPanel.Dock="Left" Content="터미널 실행" Click="OpenTerminal" Padding="10,4"
+                        ToolTip="현재 실행 환경에서, 이 구성의 환경 변수와 Working directory를 적용한 터미널을 엽니다."
+                        AutomationProperties.Name="터미널 실행"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button Content="OK" IsDefault="True" Click="Accept" MinWidth="72" Padding="8,4"/>
                 <Button Content="Cancel" IsCancel="True" MinWidth="72" Padding="8,4" Margin="8,0,0,0"/>
                 <Button x:Name="ApplyButton" Content="Apply" Click="Apply" IsEnabled="False" MinWidth="72" Padding="8,4"
                         Margin="8,0,0,0"/>
-            </StackPanel>
+                </StackPanel>
+            </DockPanel>
         </Border>
         <Grid>
             <Grid.ColumnDefinitions>

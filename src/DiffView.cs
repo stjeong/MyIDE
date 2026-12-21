@@ -111,11 +111,25 @@ internal sealed class DiffView : UserControl, IToolTabView
         leftSide.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ChangeMap.Thickness) });
         leftSide.Children.Add(leftEditor);
         Place(leftSide, 2, 0);
-        var splitter = new GridSplitter
+        // A thumb, not a GridSplitter: that one gives the drag up and puts the bar back whenever the two sides
+        // are together not as wide as when the drag began, and they are not when the rounding of the columns to
+        // pixels falls differently, which it does at a scale like 175%, where the bar is 8.75 pixels wide.
+        var bar = new FrameworkElementFactory(typeof(Border));
+        bar.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
+        var splitter = new System.Windows.Controls.Primitives.Thumb
         {
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
-            ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.PreviousAndNext,
+            Template = new ControlTemplate(typeof(System.Windows.Controls.Primitives.Thumb)) { VisualTree = bar },
             Cursor = Cursors.SizeWE, Focusable = false, ToolTip = "끌어서 좌우 크기 조절 · 두 번 눌러 반반으로"
+        };
+        splitter.DragDelta += (_, e) =>
+        {
+            // The change is from where the bar is now: it has moved with the drag so far.
+            var (first, second) = (grid.ColumnDefinitions[0], grid.ColumnDefinitions[2]);
+            var total = first.ActualWidth + second.ActualWidth;
+            var width = Math.Clamp(first.ActualWidth + e.HorizontalChange, first.MinWidth, Math.Max(first.MinWidth, total - second.MinWidth));
+            first.Width = new GridLength(width, GridUnitType.Star);
+            second.Width = new GridLength(Math.Max(0, total - width), GridUnitType.Star);
         };
         splitter.SetResourceReference(BackgroundProperty, "Brush373F50");
         System.Windows.Automation.AutomationProperties.SetName(splitter, "Diff 좌우 크기 조절");
@@ -428,7 +442,12 @@ internal sealed class DiffView : UserControl, IToolTabView
         source.TextArea.TextView.ScrollOffsetChanged += (_, _) =>
         {
             var view = target.TextArea.TextView;
-            var offset = Math.Min(source.TextArea.TextView.ScrollOffset.Y, MaxOffset(view));
+            var from = source.TextArea.TextView;
+            var offset = Math.Min(from.ScrollOffset.Y, MaxOffset(view));
+            // A pane at its end does not hold the other one back: the other goes on alone through
+            // the lines that were added, or removed, at the end of the file.
+            if (from.ScrollOffset.Y >= MaxOffset(from) - 0.5 && view.ScrollOffset.Y > offset)
+                return;
             if (Math.Abs(view.ScrollOffset.Y - offset) > 0.5)
                 target.ScrollToVerticalOffset(offset);
         };

@@ -187,7 +187,7 @@ public partial class MainWindow
         }
         var tab = (sender as MenuItem)?.Tag switch
         {
-            "Errors" => ErrorListTab, "Find" => FindResultsTab, "Debug" => DebugTab, _ => BuildOutputTab
+            "Errors" => ErrorListTab, "Find" => FindResultsTab, "Find2" => FindResultsTab2, "Find3" => FindResultsTab3, "Debug" => DebugTab, _ => BuildOutputTab
         };
         ShowBottomPane(findResults: false);
         tab.IsChecked = true;

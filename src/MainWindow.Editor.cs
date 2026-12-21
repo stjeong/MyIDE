@@ -20,6 +20,10 @@ public partial class MainWindow
     {
         public ProjectSource? Project { get; set; }
 
+        // The time and size of the file on disk when it was last read or saved: a difference means
+        // another program changed it (MainWindow.ExternalChanges.cs).
+        public (DateTime Written, long Length)? Disk { get; set; }
+
         // Whether the project the user chose last has been tried for this tab, which is done once.
         public bool ProjectPreferenceTried { get; set; }
         // Caption of a tab that is not named after its file, such as a diff.
@@ -45,7 +49,7 @@ public partial class MainWindow
         if (e.ClickCount == 2 && ((FrameworkElement)sender).DataContext is ExplorerNode node && CanOpenInEditor(node))
         {
             e.Handled = true;
-            await OpenEditorAsync(node.PathHint!, node.SourceProject);
+            await OpenEditorAsync(node.PathHint!, node.SourceProject, chosen: true);
         }
     }
 
@@ -60,6 +64,13 @@ public partial class MainWindow
         if (SolutionTree.SelectedItem is not ExplorerNode node || node.IsRenaming)
             return;
 
+        if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None && e.OriginalSource is not TextBox)
+        {
+            e.Handled = true;
+            if (solutionLoad is null && projectOperation is null && !renaming)
+                await DeleteExplorerNodeAsync(node.Original ?? node);
+            return;
+        }
         if (e.Key == Key.F2 && !ExplorerFiltered && solutionLoad is null && projectOperation is null && !renaming && CanRenameNode(node))
         {
             e.Handled = true;
@@ -78,11 +89,14 @@ public partial class MainWindow
         else if (e.Key == Key.Enter && CanOpenInEditor(node))
         {
             e.Handled = true;
-            await OpenEditorAsync(node.PathHint!, node.SourceProject);
+            await OpenEditorAsync(node.PathHint!, node.SourceProject, chosen: true);
         }
     }
 
-    private async Task OpenEditorAsync(string path, ProjectSource? sourceProject)
+    // chosen: the project is the one the file was opened from (its node in the explorer), not just
+    // the first that has the file. Only a chosen project replaces the one an editor already applies:
+    // going to a reference or a search result must not switch the file back to another project.
+    private async Task OpenEditorAsync(string path, ProjectSource? sourceProject, bool chosen = false)
     {
         var sourceSolution = activeSolution;
         try
@@ -115,12 +129,18 @@ public partial class MainWindow
             }
 
             var document = (EditorTab)tab.Tag;
-            if (sourceProject is not null)
+            if (sourceProject is not null && (chosen || document.Project is null))
             {
                 document.Project = sourceProject;
                 document.SolutionPath = sourceSolution?.Root.PathHint;
             }
+            // A chosen project is not replaced by the one preferred, and is the one preferred from now
+            // on when the file has several: the files opened next take it too, where they can.
+            if (chosen && sourceProject is not null)
+                document.ProjectPreferenceTried = true;
             RefreshProjectPicker(document);
+            if (chosen && sourceProject is not null && document.ProjectPicker is { Items.Count: > 1 } && document.Project is { } applied)
+                preferredProjectPath = applied.Path;
             ApplyEditorSymbols(document);
             UpdateEditorVisibility();
             ActivateTab(tab);
@@ -321,6 +341,7 @@ public partial class MainWindow
         editor.TextArea.TextView.SetResourceReference(ICSharpCode.AvalonEdit.Rendering.TextView.LinkTextForegroundBrushProperty,
             "BrushSyntaxUrl");
         TextSelectionRenderer.Attach(editor);
+        SelectionMatches.Attach(editor);
         return editor;
     }
 
@@ -437,31 +458,6 @@ public partial class MainWindow
             ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void HandleEditorTabShortcut(object sender, KeyEventArgs e)
-    {
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (e.IsRepeat || Keyboard.Modifiers != (ModifierKeys.Control | ModifierKeys.Alt) ||
-            key is not (Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt) ||
-            EditorTabs.Items.Count < 2)
-            return;
-
-        e.Handled = true;
-        SelectNextEditorTab();
-    }
-
-    private void SelectNextEditorTab()
-    {
-        EditorTabs.SelectedIndex = (EditorTabs.SelectedIndex + 1) % EditorTabs.Items.Count;
-        EditorTabs.UpdateLayout();
-        if (EditorTabs.SelectedItem is TabItem { Tag: EditorTab next })
-        {
-            Keyboard.Focus(next.Editor.TextArea);
-            Status.Text = next.Path;
-        }
-        else if (EditorTabs.SelectedItem is TabItem { Content: IToolTabView tool })
-            tool.FocusView();
-    }
-
     private void CanCloseActiveEditor(object sender, CanExecuteRoutedEventArgs e) =>
         e.CanExecute = EditorTabs?.SelectedItem is TabItem;
 
@@ -505,7 +501,11 @@ public partial class MainWindow
         tab.Caption.Text = (tab.Title ?? Path.GetFileName(tab.Path)) + (tab.Editor.IsModified ? " *" : "");
 
     private void CanSaveEditor(object sender, CanExecuteRoutedEventArgs e) =>
-        e.CanExecute = EditorTabs?.SelectedItem is TabItem { Tag: EditorTab { Editor.IsModified: true } };
+        e.CanExecute = EditorTabs?.SelectedItem is TabItem { Tag: EditorTab tab } && CanSaveEditorFile(tab);
+
+    // A file with changes can be saved, and so can one with the XmlCodeGenerator tool at any time:
+    // saving it is how its code is made anew.
+    private bool CanSaveEditorFile(EditorTab tab) => tab.Editor.IsModified || HasXmlCodeGenerator(tab.Path);
 
     private void SaveEditor(object sender, ExecutedRoutedEventArgs e)
     {
@@ -519,6 +519,9 @@ public partial class MainWindow
         {
             var contents = tab.Encoding.GetPreamble().Concat(tab.Encoding.GetBytes(tab.Editor.Text)).ToArray();
             File.WriteAllBytes(tab.Path, contents);
+            // Written by MyIDE itself: not a change from outside.
+            foreach (var same in AllTabs().Select(item => item.Tag).OfType<EditorTab>().Where(same => same.Editor.Document == tab.Editor.Document))
+                same.Disk = DiskStamp(tab.Path);
             tab.Editor.IsModified = false;
             // An editor tab and a diff tab of the same file share one document, so both captions change.
             foreach (var open in AllTabs().Select(item => item.Tag).OfType<EditorTab>()
@@ -529,6 +532,10 @@ public partial class MainWindow
                 RefreshEditorSymbols(force: true);
             CommandManager.InvalidateRequerySuggested();
             Status.Text = $"저장됨 · {tab.Path}";
+            // An .xml with the XmlCodeGenerator tool makes its .cs anew.
+            RunXmlCodeGenerator(tab.Path);
+            // And so do those that name this file as their <ExternalSource>.
+            RunLinkedXmlCodeGenerators(tab.Path);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or EncoderFallbackException)

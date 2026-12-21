@@ -68,7 +68,7 @@ public partial class MainWindow
                 : new ExplorerNode(name, "·", path);
             created.WorkspaceKey = ChildKey(parent.WorkspaceKey, created, created.Name, created.PathHint);
             parent.SetChildren(parent.Children.Append(created)
-                .OrderBy(child => child.IsFolder ? 0 : 1).ThenBy(child => child.Name, StringComparer.OrdinalIgnoreCase).ToList());
+                .OrderBy(child => child.IsExternal ? 0 : child.IsFolder ? 1 : 2).ThenBy(child => child.Name, StringComparer.OrdinalIgnoreCase).ToList());
             pendingSelection = created.WorkspaceKey;
             RestoreExplorerSelection(focus: isDirectory);
             RefreshGitStatus();

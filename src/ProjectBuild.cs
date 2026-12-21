@@ -126,6 +126,11 @@ internal static class ProjectBuild
             start.ArgumentList.Add("--no-restore");
         foreach (var argument in extra ?? [])
             start.ArgumentList.Add(argument);
+        // MSB9008, "the referenced project does not exist", is only a warning to MSBuild: the build
+        // then goes on without the project and fails later, or not at all. Here it is an error.
+        // The MSBuild of .NET Framework 2.0 and 3.5 does not know the switch, nor does a C++ project need it.
+        if (!NativeProject.Is(inputPath) && framework is not ("v2.0" or "v3.5"))
+            start.ArgumentList.Add("-warnaserror:MSB9008");
         start.ArgumentList.Add($"-p:SolutionDir={SolutionLoader.EscapeProperty(solutionDirectory)}");
         start.ArgumentList.Add($"-p:SolutionPath={SolutionLoader.EscapeProperty(solutionPath)}");
         if (Path.GetExtension(inputPath).Equals(".sln", StringComparison.OrdinalIgnoreCase))
@@ -194,8 +199,12 @@ internal static class ProjectBuild
             return NativeProject.OutputKind(projectPath);
         try
         {
-            var type = System.Xml.Linq.XDocument.Load(projectPath).Descendants()
+            var document = System.Xml.Linq.XDocument.Load(projectPath);
+            var type = document.Descendants()
                 .FirstOrDefault(element => element.Name.LocalName == "OutputType")?.Value.Trim();
+            // An ASP.NET Core or worker project is a program without saying so.
+            if (type is null && IsWebSdk(document))
+                return "Exe";
             return type is not null && (type.Equals("Exe", StringComparison.OrdinalIgnoreCase) ||
                                         type.Equals("WinExe", StringComparison.OrdinalIgnoreCase)) ? "Exe" : "Library";
         }
@@ -203,6 +212,30 @@ internal static class ProjectBuild
         {
             return "Library";
         }
+    }
+
+    // Whether the project is an ASP.NET Core one (Microsoft.NET.Sdk.Web) that is a program.
+    internal static bool IsWebProject(string projectPath)
+    {
+        try
+        {
+            return !NativeProject.Is(projectPath) && System.Xml.Linq.XDocument.Load(projectPath) is var document &&
+                   IsWebSdk(document, webOnly: true) && OutputKind(projectPath) == "Exe";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsWebSdk(System.Xml.Linq.XDocument document, bool webOnly = false)
+    {
+        var sdks = new[] { document.Root?.Attribute("Sdk")?.Value }
+            .Concat(document.Descendants().Where(element => element.Name.LocalName is "Sdk" or "Import")
+                .Select(element => element.Attribute(element.Name.LocalName == "Sdk" ? "Name" : "Sdk")?.Value))
+            .OfType<string>().SelectMany(value => value.Split(';')).Select(value => value.Split('/')[0].Trim());
+        return sdks.Any(sdk => sdk.Equals("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase) ||
+                               !webOnly && sdk.Equals("Microsoft.NET.Sdk.Worker", StringComparison.OrdinalIgnoreCase));
     }
 
     // What the project file says in <TargetFrameworkVersion>, in lower case: "v4.8".

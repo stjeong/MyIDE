@@ -19,6 +19,21 @@ public sealed class ExplorerNode(string name, string icon, string? pathHint = nu
     internal string? DirectoryPath { get; set; }
     // "External Dependencies": what is below it does not belong to the solution.
     internal bool IsExternal { get; init; }
+    // "Dependencies" of a C# project and the projects below it: what the project refers to. They
+    // are no files of the project, so nothing of them is renamed, deleted or opened.
+    internal bool IsDependency { get; init; }
+    // Of a project below "Dependencies": the project file that refers to it.
+    internal string? ReferringProject { get; init; }
+    // A referenced project whose project file is not there, and the "Dependencies" that holds one.
+    public bool HasError { get; internal set; }
+
+    internal void SetError(bool value)
+    {
+        if (HasError == value)
+            return;
+        HasError = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasError)));
+    }
     internal string WorkspaceKey { get; set; } = "";
     public int? ProjectCount { get; internal set; }
     public string DisplayName => IsUnloaded ? $"{Name} (unloaded)"
@@ -444,6 +459,10 @@ internal static partial class SolutionLoader
             throw new FileNotFoundException($"프로젝트 파일이 없습니다.\n{projectPath}");
 
         var files = new Dictionary<string, (string LogicalPath, string FullPath)>(StringComparer.OrdinalIgnoreCase);
+        // <DependentUpon>: the file a file belongs under, by the path of the one that depends.
+        var dependents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // <ProjectReference>: the project files the project refers to.
+        var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // The filters of a C++ project: folders of the tree that are no directories.
         NativeProject.FilterSet? filters = null;
         if (NativeProject.Is(projectPath))
@@ -458,11 +477,11 @@ internal static partial class SolutionLoader
             using var outer = await EvaluateAsync(projectPath, solutionPath, null, visualStudioTools, token);
             var frameworks = outer.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks")
                 .GetString()!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            AddItems(outer.RootElement, projectPath, files);
+            AddItems(outer.RootElement, projectPath, files, dependents, references);
             foreach (var framework in frameworks.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 using var inner = await EvaluateAsync(projectPath, solutionPath, framework, visualStudioTools, token);
-                AddItems(inner.RootElement, projectPath, files);
+                AddItems(inner.RootElement, projectPath, files, dependents, references);
             }
         }
 
@@ -491,16 +510,38 @@ internal static partial class SolutionLoader
         // Every filter is shown, also one that has no file.
         foreach (var filter in filters?.Names ?? [])
             FolderOf(filter.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries));
+        var dependent = new List<(ExplorerNode Node, ExplorerNode Parent, string Upon)>();
+        var owners = new Dictionary<ExplorerNode, ExplorerNode>();
         foreach (var (logicalPath, fullPath) in files.Values.OrderBy(file => file.LogicalPath, StringComparer.OrdinalIgnoreCase))
         {
             var parts = logicalPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
             var parent = FolderOf(parts.SkipLast(1));
             var filename = parts[^1];
-            parent.Children.Add(new ExplorerNode(filename,
+            var node = new ExplorerNode(filename,
                 Path.GetExtension(filename).Equals(".cs", StringComparison.OrdinalIgnoreCase) ? "C#" : "·", fullPath)
             {
                 SourceProject = project.SourceProject
-            });
+            };
+            parent.Children.Add(node);
+            if (dependents.TryGetValue(fullPath, out var upon))
+                dependent.Add((node, parent, upon));
+        }
+        // A file that depends on another ("ConfValue.cs" on "ConfValue.xml") is shown below it: the
+        // other is looked for by its name among the files of the same folder.
+        foreach (var (node, parent, upon) in dependent)
+        {
+            var name = Path.GetFileName(upon.Replace('/', '\\'));
+            var owner = parent.Children.Concat(dependent.Where(other => other.Parent == parent).Select(other => other.Node))
+                .FirstOrDefault(other => other != node && other.PathHint is not null && !other.IsFolder &&
+                    other.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            // Not below itself, by whatever round of files that depend on each other.
+            var loops = false;
+            for (var at = owner; at is not null && !loops; at = owners.GetValueOrDefault(at))
+                loops = at == node;
+            if (owner is null || loops || !parent.Children.Remove(node) && !(owners.GetValueOrDefault(node)?.Children.Remove(node) ?? false))
+                continue;
+            owner.Children.Add(node);
+            owners[node] = owner;
         }
         SortChildren(project);
         if (NativeProject.Is(projectPath))
@@ -514,7 +555,24 @@ internal static partial class SolutionLoader
             var named = files.Values.Select(file => file.FullPath).ToList();
             _ = Task.Run(() => CppExternal.FillAsync(external, projectPath, solutionPath, named), CancellationToken.None);
         }
+        else
+        {
+            // First in the project: the projects it refers to, one that is not there marked.
+            var referred = references.OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+                .Select(path => new ExplorerNode(Path.GetFileNameWithoutExtension(path), "↗", path)
+                {
+                    IsExternal = true, IsDependency = true, HasError = !File.Exists(path), ReferringProject = projectPath
+                }).ToList();
+            var dependencies = new ExplorerNode(DependenciesName, "▸")
+            {
+                IsExternal = true, IsDependency = true, HasError = referred.Any(node => node.HasError)
+            };
+            dependencies.Children.AddRange(referred);
+            project.Children.Insert(0, dependencies);
+        }
     }
+
+    internal const string DependenciesName = "Dependencies";
 
     private static void SortChildren(ExplorerNode node)
     {
@@ -528,12 +586,20 @@ internal static partial class SolutionLoader
     }
 
     private static void AddItems(JsonElement evaluation, string projectPath,
-        Dictionary<string, (string LogicalPath, string FullPath)> files)
+        Dictionary<string, (string LogicalPath, string FullPath)> files, Dictionary<string, string> dependents,
+        HashSet<string> references)
     {
         foreach (var itemType in evaluation.GetProperty("Items").EnumerateObject())
         foreach (var item in itemType.Value.EnumerateArray())
         {
             var fullPath = item.GetProperty("FullPath").GetString()!;
+            if (itemType.Name == "ProjectReference")
+            {
+                references.Add(fullPath);
+                continue;
+            }
+            if (item.TryGetProperty("DependentUpon", out var upon) && upon.GetString() is { Length: > 0 } owner)
+                dependents.TryAdd(fullPath, owner);
             var logicalPath = item.TryGetProperty("Link", out var link) ? link.GetString() : null;
             if (string.IsNullOrWhiteSpace(logicalPath))
             {
@@ -682,9 +748,48 @@ internal static partial class SolutionLoader
         }
     }
 
+    // The assemblies a project is compiled against, as MSBuild resolves them, with where its
+    // program is put and the framework it is for; null when MSBuild cannot tell.
+    internal static async Task<(IReadOnlyList<string> Paths, string? OutputDirectory, string Framework, string Version)?> ReferencePathsAsync(
+        string projectPath, string solutionPath, CancellationToken token)
+    {
+        try
+        {
+            var tools = await FindVisualStudioToolsAsync(token);
+            string? framework = null;
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var document = await EvaluateAsync(projectPath, solutionPath, framework, tools, token, null,
+                    "TargetFrameworks,TargetFramework,TargetFrameworkIdentifier,TargetFrameworkVersion,TargetPath",
+                    ["-getItem:ReferencePath", "-target:ResolveAssemblyReferences"]);
+                var properties = document.RootElement.GetProperty("Properties");
+                string Text(string name) => properties.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+                // Of several frameworks the first is taken, as for running.
+                if (Text("TargetFramework").Length == 0 && framework is null &&
+                    Text("TargetFrameworks").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() is { } first)
+                {
+                    framework = first;
+                    continue;
+                }
+                var paths = document.RootElement.TryGetProperty("Items", out var items) && items.TryGetProperty("ReferencePath", out var list)
+                    ? list.EnumerateArray().Select(item => item.TryGetProperty("FullPath", out var path) ? path.GetString() : null)
+                        .OfType<string>().ToArray()
+                    : [];
+                return (paths, Text("TargetPath") is { Length: > 0 } target ? Path.GetDirectoryName(target) : null,
+                    Text("TargetFrameworkIdentifier"), Text("TargetFrameworkVersion"));
+            }
+            return null;
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or IOException
+            or System.ComponentModel.Win32Exception or JsonException or KeyNotFoundException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<JsonDocument> EvaluateAsync(string projectPath, string solutionPath,
         string? framework, string? visualStudioTools, CancellationToken token, BuildConfiguration? configuration = null,
-        string? properties = null)
+        string? properties = null, string[]? more = null)
     {
         var start = new ProcessStartInfo("dotnet")
         {
@@ -709,7 +814,7 @@ internal static partial class SolutionLoader
         if (configuration is null && properties is null)
         {
             start.ArgumentList.Add("-getProperty:TargetFrameworks");
-            start.ArgumentList.Add($"-getItem:{FileItemTypes}");
+            start.ArgumentList.Add($"-getItem:{FileItemTypes},ProjectReference");
         }
         else
             start.ArgumentList.Add("-getProperty:" + (properties ?? "TargetFrameworks,DefineConstants"));
@@ -718,6 +823,8 @@ internal static partial class SolutionLoader
             start.ArgumentList.Add($"-p:Configuration={EscapeProperty(configuration.Name)}");
             start.ArgumentList.Add($"-p:Platform={EscapeProperty(configuration.Platform)}");
         }
+        foreach (var arg in more ?? [])
+            start.ArgumentList.Add(arg);
         if (visualStudioTools is not null)
             start.ArgumentList.Add($"-p:VSToolsPath={EscapeProperty(visualStudioTools)}");
         if (framework is not null)

@@ -93,20 +93,24 @@ internal sealed class GitIgnore
     }
 
     // Takes the ignored files and directories out of a tree of the explorer, at every depth.
-    public List<ExplorerNode> Filter(List<ExplorerNode> nodes)
+    // listed: the nodes are those of a folder of the solution, whose files the .sln names itself
+    // and are shown whatever git makes of them.
+    public List<ExplorerNode> Filter(List<ExplorerNode> nodes, bool listed = false)
     {
         nodes.RemoveAll(node =>
         {
             var isFile = node.PathHint is not null && (node.Icon == "·" || node.Icon == "C#" && node.SolutionEntryId is null);
             if (isFile)
-                return IsIgnored(node.PathHint!, false);
-            if (node.IsFolder && node.DirectoryPath is { } directory && IsIgnored(directory, true))
+                return !listed && IsIgnored(node.PathHint!, false);
+            // A folder of the solution is in the .sln, whatever the directory of its name is to git.
+            var ofSolution = node.IsFolder && node.SolutionEntryId is not null;
+            if (!ofSolution && node.IsFolder && node.DirectoryPath is { } directory && IsIgnored(directory, true))
                 return true;
 
             var hadChildren = node.Children.Count > 0;
-            Filter(node.Children);
+            Filter(node.Children, ofSolution);
             // A directory of the tree that held nothing but ignored files goes with them.
-            return node.IsFolder && node.DirectoryPath is not null && hadChildren && node.Children.Count == 0;
+            return !ofSolution && node.IsFolder && node.DirectoryPath is not null && hadChildren && node.Children.Count == 0;
         });
         return nodes;
     }

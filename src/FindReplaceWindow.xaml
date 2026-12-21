@@ -41,7 +41,12 @@
             <RadioButton x:Name="ReplaceTab" Content="Replace in Files" Style="{StaticResource PageTab}"
                          Checked="SwitchPage"/>
         </StackPanel>
-        <TextBox x:Name="Term" Padding="3,3" TextChanged="ChangeTerm" AutomationProperties.Name="찾을 내용"/>
+        <DockPanel>
+            <Button x:Name="HistoryButton" DockPanel.Dock="Right" Content="▾" Width="24" Margin="4,0,0,0" Padding="0"
+                    Click="ShowHistory" ToolTip="최근 검색어 (Alt+↓)" AutomationProperties.Name="최근 검색어"/>
+            <TextBox x:Name="Term" Padding="3,3" TextChanged="ChangeTerm" PreviewKeyDown="TermKeyDown"
+                     AutomationProperties.Name="찾을 내용"/>
+        </DockPanel>
         <StackPanel x:Name="ReplacePart" Visibility="Collapsed">
             <TextBlock Text="Replace with" Margin="0,8,0,3" Foreground="{DynamicResource BrushB8C0CF}"/>
             <TextBox x:Name="Replacement" Padding="3,3" AutomationProperties.Name="바꿀 내용"/>
@@ -70,12 +75,21 @@
                      ToolTip="세미콜론으로 구분한 패턴입니다. 예: *.cs;*.xaml  ·  !로 시작하면 제외합니다. 예: !*\obj\*"
                      AutomationProperties.Name="파일 형식"/>
         </Grid>
+        <StackPanel x:Name="ResultPanePart" Orientation="Horizontal" Margin="0,12,0,0">
+            <TextBlock Text="Find All 결과" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <RadioButton x:Name="ResultPane1" Content="결과창 _1" GroupName="ResultPane" IsChecked="True"
+                         Foreground="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
+            <RadioButton x:Name="ResultPane2" Content="결과창 _2" GroupName="ResultPane" Margin="14,0,0,0"
+                         Foreground="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
+            <RadioButton x:Name="ResultPane3" Content="결과창 _3" GroupName="ResultPane" Margin="14,0,0,0"
+                         Foreground="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
+        </StackPanel>
         <TextBlock x:Name="Message" Margin="0,12,0,0" MinHeight="18" TextWrapping="Wrap"
                    Foreground="{DynamicResource BrushF5CF80}"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
             <Button x:Name="PreviousButton" Content="Find _Previous" Tag="Previous" Click="Run" MinWidth="104" Padding="8,4"/>
             <Button x:Name="NextButton" Content="_Find Next" Tag="Next" Click="Run" MinWidth="104" Padding="8,4"
-                    Margin="8,0,0,0" IsDefault="True"/>
+                    Margin="8,0,0,0"/>
             <Button x:Name="ReplaceButton" Content="_Replace" Tag="Replace" Click="Run" MinWidth="104" Padding="8,4"
                     Margin="8,0,0,0" Visibility="Collapsed"/>
             <Button Content="_Skip File" Tag="Skip" Click="Run" MinWidth="104" Padding="8,4" Margin="8,0,0,0"/>

@@ -40,10 +40,24 @@ public partial class MainWindow
 
     private void StopDebug(object sender, RoutedEventArgs e) => debugger?.Stop();
 
+    private static bool InHistoryView(DependencyObject? element)
+    {
+        for (; element is not null; element = element is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+                 ? System.Windows.Media.VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element))
+        {
+            if (element is HistoryView { CanRefresh: true })
+                return true;
+        }
+        return false;
+    }
+
     // F10 is a system key, which a key binding does not see; so all the debug keys are read here.
     private void DebugKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        // F5 in a list of commits reads the list again; it is left to that view.
+        if (key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None && debugger is null && InHistoryView(Keyboard.FocusedElement as DependencyObject))
+            return;
         // Ctrl+- and Ctrl+Shift+-: back and forward among the places the caret was at.
         if (HandlePlaceKey(e))
             return;

@@ -15,8 +15,9 @@ internal static class GoNavigation
     private static bool IsWord(char character) => char.IsLetterOrDigit(character) || character == '_';
 
     // files: the Go files of the project. read: the text of one, as an editor has it if it is open.
+    // standard: the files of a package that comes with Go, by its import path; empty when it has none.
     public static PythonNavigation.Target? Find(string path, string text, int caret, IReadOnlyList<string> files,
-        Func<string, string?> read)
+        Func<string, string?> read, Func<string, IReadOnlyList<string>>? standard = null)
     {
         caret = Math.Clamp(caret, 0, text.Length);
         var start = caret;
@@ -72,11 +73,11 @@ internal static class GoNavigation
             // A package that is imported: what it declares, if it is a package of the project.
             if (ImportOf(receiver) is { } imported)
             {
-                var folder = DirectoryOf(imported);
+                var declaring = PackageFiles(imported);
                 // What the package declares itself, then anything of the name in it.
-                foreach (var members in folder is null ? [] : new[] { false, true })
+                foreach (var members in new[] { false, true })
                 {
-                    foreach (var file in files.Where(file => Same(Path.GetDirectoryName(file), folder)))
+                    foreach (var file in declaring)
                     {
                         if (read(file) is { } content && Declared(content, members) is { } offset)
                             return new PythonNavigation.Target(file, offset, name.Length);
@@ -130,9 +131,10 @@ internal static class GoNavigation
                     return new PythonNavigation.Target(file, offset, name.Length);
             }
             // The name of an imported package of the project: its directory's first file.
-            if (ImportOf(name) is { } import && DirectoryOf(import) is { } folder &&
-                files.Where(file => Same(Path.GetDirectoryName(file), folder)).Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault() is { } first)
-                return new PythonNavigation.Target(first, 0, 0);
+            if (ImportOf(name) is { } import && PackageFiles(import) is { Count: > 0 } imported)
+                return new PythonNavigation.Target(
+                    imported.FirstOrDefault(file => Path.GetFileName(file).Equals("doc.go", StringComparison.OrdinalIgnoreCase)) ??
+                    imported.Order(StringComparer.OrdinalIgnoreCase).First(), 0, 0);
         }
 
         // Anything of that name in the package, then in the project: a method of some type, a field.
@@ -232,7 +234,17 @@ internal static class GoNavigation
         // The directory of a package of the project: the import path below the module of go.mod, or
         // else, for a package of another module of the project, the directory with Go files whose
         // path ends with the most of the import path.
-        string? DirectoryOf(string importPath) => ModuleDirectoryOf(importPath) ?? EndingWith(importPath);
+        // A package that comes with Go is looked for in its source before a directory is guessed.
+        IReadOnlyList<string> PackageFiles(string importPath)
+        {
+            if (ModuleDirectoryOf(importPath) is { } own)
+                return In(own);
+            if (standard is not null && GoStandardLibrary.IsStandard(importPath) && standard(importPath) is { Count: > 0 } shipped)
+                return shipped;
+            return EndingWith(importPath) is { } guessed ? In(guessed) : [];
+
+            List<string> In(string folder) => [.. files.Where(file => Same(Path.GetDirectoryName(file), folder))];
+        }
 
         string? EndingWith(string importPath)
         {

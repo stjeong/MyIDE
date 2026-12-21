@@ -79,7 +79,33 @@ public partial class MainWindow
             HideUnloaded(child);
     }
 
-    private void ExplorerSearchChanged(object sender, TextChangedEventArgs e) => ApplyExplorerSearch();
+    // Typing does not search at once: the search starts when no key has followed for a second.
+    private System.Windows.Threading.DispatcherTimer? explorerSearchTimer;
+
+    private void ExplorerSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        ExplorerSearchHint.Visibility = ExplorerSearch.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (explorerSearchTimer is null)
+        {
+            explorerSearchTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            explorerSearchTimer.Tick += (_, _) => SearchExplorerNow();
+        }
+        explorerSearchTimer.Stop();
+        // An emptied box shows the whole tree again without the wait.
+        if (ExplorerSearch.Text.Trim().Length == 0)
+            ApplyExplorerSearch();
+        else
+            explorerSearchTimer.Start();
+    }
+
+    // The search that typing put off, if one is waiting.
+    private void SearchExplorerNow()
+    {
+        if (explorerSearchTimer is not { IsEnabled: true })
+            return;
+        explorerSearchTimer.Stop();
+        ApplyExplorerSearch();
+    }
 
     private void ExplorerSearchKeyDown(object sender, KeyEventArgs e)
     {
@@ -90,8 +116,11 @@ public partial class MainWindow
         }
         else if (e.Key is Key.Down or Key.Enter && SolutionTree.Items.Count > 0)
         {
-            // On to the tree, to the first file found.
+            // On to the tree, to the first file found; Enter does not wait for the second to pass.
             e.Handled = true;
+            SearchExplorerNow();
+            if (SolutionTree.Items.Count == 0)
+                return;
             var node = (ExplorerNode)SolutionTree.Items[0];
             while (ExplorerFiltered && node.Children.Count > 0)
                 node = node.Children[0];
@@ -157,6 +186,9 @@ public partial class MainWindow
                 Original = node,
                 DirectoryPath = node.DirectoryPath,
                 IsExternal = node.IsExternal,
+                IsDependency = node.IsDependency,
+                ReferringProject = node.ReferringProject,
+                HasError = node.HasError,
                 WorkspaceKey = node.WorkspaceKey,
                 ProjectCount = node.ProjectCount,
                 IsExpanded = true

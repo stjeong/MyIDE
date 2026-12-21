@@ -35,13 +35,27 @@ internal sealed record EditorFile(string Text, Encoding Encoding)
         return Decode(bytes, legacy, 0);
     }
 
+    // A NUL, or control characters all over, is not text. A stray one is (a vertical tab pasted
+    // into a document, an escape in a log): such a file opens, and the editor shows it as a box.
+    private static bool LooksBinary(string text)
+    {
+        var controls = 0;
+        foreach (var character in text)
+        {
+            if (character == '\0')
+                return true;
+            if (char.IsControl(character) && character is not ('\t' or '\r' or '\n' or '\f'))
+                controls++;
+        }
+        return controls > 4 && controls * 100L > text.Length;
+    }
+
     private static EditorFile? Decode(byte[] bytes, Encoding encoding, int offset)
     {
         try
         {
             var value = encoding.GetString(bytes, offset, bytes.Length - offset);
-            return value.Any(character => char.IsControl(character) &&
-                character is not ('\t' or '\r' or '\n' or '\f')) ? null : new EditorFile(value, encoding);
+            return LooksBinary(value) ? null : new EditorFile(value, encoding);
         }
         catch (DecoderFallbackException)
         {

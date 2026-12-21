@@ -54,6 +54,7 @@
                     <MenuItem Header="솔루션 방식…" Command="Open"/>
                     <MenuItem Header="폴더 방식…" Click="OpenFolderProject"/>
                 </MenuItem>
+                <MenuItem Header="파일 열기…" Click="OpenFiles"/>
                 <MenuItem Header="프로젝트 닫기" Command="Close"/>
                 <MenuItem Header="파일 저장" Command="Save"/>
                 <MenuItem x:Name="RecentSolutionsMenu" Header="Recent Projects"/>
@@ -64,12 +65,19 @@
                 <MenuItem Header="도구 창">
                     <MenuItem Header="빌드 출력" Tag="Build" Click="ShowToolWindow"/>
                     <MenuItem Header="Error List" Tag="Errors" Click="ShowToolWindow"/>
-                    <MenuItem Header="찾기 결과" Tag="Find" Click="ShowToolWindow"/>
+                    <MenuItem Header="찾기 결과 1" Tag="Find" Click="ShowToolWindow"/>
+                    <MenuItem Header="찾기 결과 2" Tag="Find2" Click="ShowToolWindow"/>
+                    <MenuItem Header="찾기 결과 3" Tag="Find3" Click="ShowToolWindow"/>
                     <MenuItem Header="디버그" Tag="Debug" Click="ShowToolWindow"/>
                     <MenuItem Header="Breakpoints" Tag="Breakpoints" InputGestureText="Ctrl+Alt+B" Click="ShowToolWindow"/>
                 </MenuItem>
                 <Separator/>
-                <MenuItem x:Name="DarkThemeMenu" Header="다크 테마" IsCheckable="True" Click="ToggleDarkTheme"/>
+                <MenuItem Header="테마">
+                    <MenuItem x:Name="LightThemeMenu" Header="Light" Tag="Light" IsCheckable="True" Click="ChooseTheme"/>
+                    <MenuItem x:Name="DarkThemeMenu" Header="Dark" Tag="Dark" IsCheckable="True" Click="ChooseTheme"/>
+                    <MenuItem x:Name="DefaultThemeMenu" Header="기본" Tag="Default" IsCheckable="True" Click="ChooseTheme"
+                              ToolTip="DeskInfo의 &quot;다크 테마&quot; 설정을 따릅니다."/>
+                </MenuItem>
             </MenuItem>
             <MenuItem Header="도구">
                 <MenuItem Header="file-diff" Click="ShowFileDiff"/>
@@ -93,8 +101,8 @@
                 <Label x:Name="DeviceLabel" Content="Device" Foreground="{DynamicResource BrushEDF0F6}" Margin="12,0,0,0"
                        Target="{Binding ElementName=DevicePicker}" Visibility="Collapsed"/>
                 <ComboBox x:Name="DevicePicker" MinWidth="220" DisplayMemberPath="Display" Visibility="Collapsed"
-                          DropDownOpened="RefreshDevices" AutomationProperties.Name="Device"
-                          ToolTip="Android 에뮬레이터와 연결된 기기 (Startup Project가 .NET MAUI일 때)"/>
+                          DropDownOpened="RefreshDevices" SelectionChanged="DeviceChosen" AutomationProperties.Name="Device"
+                          ToolTip="Android 에뮬레이터와 USB·무선 디버깅으로 연결된 기기 (Startup Project가 .NET MAUI일 때)"/>
             </ToolBar>
             <ToolBar x:Name="PythonBar" Background="{DynamicResource Brush252C39}" Foreground="{DynamicResource BrushEDF0F6}"
                      Padding="8,3" Visibility="Collapsed">
@@ -114,9 +122,43 @@
                         AutomationProperties.Name="Edit Configuration">
                     <Path Data="M0,0 L8,0 4,5 Z" Fill="{DynamicResource BrushEDF0F6}" VerticalAlignment="Center"/>
                 </Button>
-                <ComboBox x:Name="StartupPicker" MinWidth="160" DisplayMemberPath="Name" Visibility="Collapsed"
-                          SelectionChanged="StartupPicked" AutomationProperties.Name="Startup Project"
-                          ToolTip="실행할 프로젝트 (Startup Project)"/>
+                <Grid>
+                    <ComboBox x:Name="StartupPicker" MinWidth="160" TextSearch.TextPath="Name" Visibility="Collapsed"
+                              SelectionChanged="StartupPicked" AutomationProperties.Name="Startup Project"
+                              ToolTip="실행할 프로젝트 (Startup Project)">
+                        <ComboBox.ItemContainerStyle>
+                            <Style TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+                                <Setter Property="AutomationProperties.Name" Value="{Binding Name}"/>
+                            </Style>
+                        </ComboBox.ItemContainerStyle>
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <!-- The room at the right is for the "*" that lies over the box. -->
+                                <TextBlock Text="{Binding Name}" Margin="0,0,24,0"/>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <!-- Over the box, beside its arrow: shows the chosen project in the explorer. -->
+                    <Button Click="LocateStartupProject" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,23,0"
+                            Padding="5,0" Focusable="False" ToolTip="솔루션 탐색기에서 이 프로젝트 선택"
+                            AutomationProperties.Name="Select in Solution Explorer">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Visibility, ElementName=StartupPicker}" Value="Visible"/>
+                                            <Condition Binding="{Binding SelectedItem.HasNode, ElementName=StartupPicker, FallbackValue=False}" Value="True"/>
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </MultiDataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <TextBlock Text="*" FontWeight="Bold" FontSize="14" Margin="0,2,0,-3"/>
+                    </Button>
+                </Grid>
                 <Button Command="{x:Static local:MainWindow.RunCommand}" Padding="6,4" Margin="6,0,0,0" ToolTip="Run (Ctrl+F5)"
                         AutomationProperties.Name="Run">
                     <Path Data="M0,0 L9,5.5 0,11 Z" Fill="#5FB865" VerticalAlignment="Center"/>
@@ -174,7 +216,11 @@
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
                             <RadioButton x:Name="ErrorListTab" Content="Error List" GroupName="BottomPane"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
-                            <RadioButton x:Name="FindResultsTab" Content="찾기 결과" GroupName="BottomPane"
+                            <RadioButton x:Name="FindResultsTab" Content="찾기 결과 1" GroupName="BottomPane"
+                                         Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
+                            <RadioButton x:Name="FindResultsTab2" Content="찾기 결과 2" GroupName="BottomPane"
+                                         Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
+                            <RadioButton x:Name="FindResultsTab3" Content="찾기 결과 3" GroupName="BottomPane"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
                             <RadioButton x:Name="DebugTab" Content="디버그" GroupName="BottomPane"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>
@@ -421,7 +467,7 @@
                         <ListBox x:Name="BreakpointList" Background="Transparent" BorderThickness="0"
                                  Foreground="{DynamicResource BrushEDF0F6}" HorizontalContentAlignment="Stretch"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                 MouseDoubleClick="ActivateBreakpoint" KeyDown="BreakpointListKeyDown"
+                                 MouseDoubleClick="ActivateBreakpoint" PreviewKeyDown="BreakpointListKeyDown"
                                  AutomationProperties.Name="Breakpoints">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
@@ -430,7 +476,10 @@
                                                 VerticalAlignment="Center" ToolTip="이 breakpoint 삭제" AutomationProperties.Name="Delete">
                                             <TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="12"/>
                                         </Button>
-                                        <TextBlock DockPanel.Dock="Left" Text="●" Foreground="#DB5C5C" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                        <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Enabled, Mode=OneWay}" Click="ToggleBreakpoint"
+                                                  Margin="0,0,8,0" VerticalAlignment="Center" Focusable="False"
+                                                  ToolTip="이 breakpoint 사용 (Space)" AutomationProperties.Name="Enabled"/>
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Dot}" Foreground="#DB5C5C" Width="14" TextAlignment="Center" Margin="0,0,4,0" VerticalAlignment="Center"/>
                                         <TextBlock DockPanel.Dock="Left" Text="{Binding Place}" MinWidth="230" Margin="0,0,12,0"
                                                    VerticalAlignment="Center"/>
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding ConditionText}" Margin="12,0,6,0"
@@ -453,9 +502,50 @@
                                  KeyDown="ActivateFindResult" AutomationProperties.Name="찾기 결과">
                             <ListBox.GroupStyle>
                                 <GroupStyle>
+                                    <!-- A file's results fold away under its name: the arrow on the left. -->
+                                    <GroupStyle.ContainerStyle>
+                                        <Style TargetType="GroupItem">
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="GroupItem">
+                                                        <StackPanel>
+                                                            <DockPanel Background="Transparent" MouseLeftButtonDown="ToggleFindGroupByHeader">
+                                                                <ToggleButton x:Name="Fold" DockPanel.Dock="Left" IsChecked="True" Focusable="False"
+                                                                              Width="18" Margin="4,3,0,0" VerticalAlignment="Center" Cursor="Hand"
+                                                                              Click="ToggleFindGroup" Loaded="ShowFindGroupFold"
+                                                                              DataContextChanged="ShowFindGroupFold"
+                                                                              AutomationProperties.Name="파일 결과 접기/펼치기">
+                                                                    <ToggleButton.Template>
+                                                                        <ControlTemplate TargetType="ToggleButton">
+                                                                            <Border Background="Transparent">
+                                                                                <TextBlock x:Name="Arrow" Text="▸" HorizontalAlignment="Center"
+                                                                                           Foreground="{DynamicResource BrushB8C0CF}"/>
+                                                                            </Border>
+                                                                            <ControlTemplate.Triggers>
+                                                                                <Trigger Property="IsChecked" Value="True">
+                                                                                    <Setter TargetName="Arrow" Property="Text" Value="▾"/>
+                                                                                </Trigger>
+                                                                            </ControlTemplate.Triggers>
+                                                                        </ControlTemplate>
+                                                                    </ToggleButton.Template>
+                                                                </ToggleButton>
+                                                                <ContentPresenter/>
+                                                            </DockPanel>
+                                                            <ItemsPresenter x:Name="Items"/>
+                                                        </StackPanel>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger SourceName="Fold" Property="IsChecked" Value="False">
+                                                                <Setter TargetName="Items" Property="Visibility" Value="Collapsed"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
+                                    </GroupStyle.ContainerStyle>
                                     <GroupStyle.HeaderTemplate>
                                         <DataTemplate>
-                                            <TextBlock Margin="8,5,0,2" FontWeight="SemiBold">
+                                            <TextBlock Margin="2,5,0,2" FontWeight="SemiBold">
                                                 <Run Text="{Binding Name, Mode=OneWay}"/>
                                                 <Run Text="{Binding ItemCount, Mode=OneWay, StringFormat=({0})}"/>
                                             </TextBlock>
@@ -490,7 +580,7 @@
                     <Button Content="폴더 열기…" Click="OpenFolderProject" Margin="0,8,0,0" Padding="18,7"/>
                 </StackPanel>
                 <TabControl x:Name="EditorTabs" Visibility="Collapsed" Background="{DynamicResource Brush151922}"
-                            BorderThickness="0" Padding="0" PreviewKeyDown="HandleEditorTabShortcut"
+                            BorderThickness="0" Padding="0"
                             PreviewMouseLeftButtonDown="BeginTabDrag" PreviewMouseMove="DragTab"
                             PreviewMouseLeftButtonUp="EndTabDrag" LostMouseCapture="EndTabDrag"/>
                 <GridSplitter x:Name="Divider" Grid.Column="1" HorizontalAlignment="Stretch"
@@ -531,16 +621,221 @@
                                 <TextBlock x:Name="ExplorerTitle" Text="솔루션 탐색기" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             </DockPanel>
                         </Border>
+                        <Grid x:Name="ExplorerBody">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="3*" MinHeight="60"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="2*" MinHeight="60"/>
+                        </Grid.RowDefinitions>
+                        <!-- Two groups, one above the other, each with the tabs of its own below it. -->
+                        <DockPanel>
                         <Border DockPanel.Dock="Bottom" Background="{DynamicResource Brush30394A}">
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton x:Name="ExplorerTab" Content="솔루션 탐색기" IsChecked="True"
-                                             Style="{StaticResource ExplorerTab}" Checked="SwitchExplorerTab"/>
-                                <RadioButton x:Name="GitTab" Content="Git Changes"
-                                             Style="{StaticResource ExplorerTab}" Checked="SwitchExplorerTab"/>
+                                             Style="{StaticResource ExplorerTab}"/>
+                            </StackPanel>
+                        </Border>
+                        <DockPanel x:Name="SolutionPane">
+                        <Grid DockPanel.Dock="Top" Margin="8,6,8,0">
+                            <TextBox x:Name="ExplorerSearch" Padding="4,2" Background="{DynamicResource Brush151922}"
+                                     Foreground="{DynamicResource BrushEDF0F6}" CaretBrush="{DynamicResource BrushEDF0F6}"
+                                     TextChanged="ExplorerSearchChanged" PreviewKeyDown="ExplorerSearchKeyDown"
+                                     ToolTip="이름에 이 텍스트가 들어 있는 파일만 표시 (Esc: 지우기)"
+                                     AutomationProperties.Name="Search Solution Explorer"/>
+                            <TextBlock x:Name="ExplorerSearchHint" Text="Search Solution Explorer" Margin="8,0,0,0"
+                                       VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.55"
+                                       Foreground="{DynamicResource BrushB8C0CF}"/>
+                        </Grid>
+                        <local:ExplorerTreeView x:Name="SolutionTree" Background="Transparent" BorderThickness="0"
+                                  Padding="6,8" VirtualizingStackPanel.IsVirtualizing="True"
+                                  VirtualizingStackPanel.VirtualizationMode="Recycling" PreviewKeyDown="ActivateTreeSelection"
+                                  SelectedItemChanged="ExplorerSelectionChanged" ItemsPanel="{StaticResource ExplorerPanel}"
+                                  PreviewMouseDown="SelectExplorerItemOnRightClick">
+                            <TreeView.ItemContainerStyle>
+                                <Style TargetType="TreeViewItem">
+                                    <Setter Property="Foreground" Value="{DynamicResource BrushEDF0F6}"/>
+                                    <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                    <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+                                    <Setter Property="ItemsPanel" Value="{StaticResource ExplorerPanel}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsHidden}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TreeView.ItemContainerStyle>
+                            <TreeView.Resources>
+                                <!-- One menu for all rows, set up for the node when it opens: a menu in each row made the rows slow to create. -->
+                                <ContextMenu x:Key="ExplorerMenu">
+                                    <MenuItem Uid="NewItem" Header="새 항목" Visibility="Collapsed">
+                                        <MenuItem Uid="PythonFile" Header="파이썬 파일" Click="AddExplorerItem"/>
+                                        <MenuItem Uid="GoFile" Header="Go 파일" Click="AddExplorerItem"/>
+                                        <MenuItem Uid="Directory" Header="디렉터리" Click="AddExplorerItem"/>
+                                    </MenuItem>
+                                    <MenuItem Uid="Delete" Header="Delete" InputGestureText="Del" Click="DeleteExplorerItem"/>
+                                    <MenuItem Uid="OpenFolder" Header="Open In File Explorer" Click="OpenExplorerFolder"/>
+                                    <MenuItem Uid="OpenTerminal" Header="Open In Terminal" Click="OpenExplorerTerminal"/>
+                                    <MenuItem Uid="CopyPath" Header="Copy Full Path" Click="CopyExplorerPath" Visibility="Collapsed"/>
+                                    <MenuItem Uid="GitMenu" Header="Git" Visibility="Collapsed">
+                                        <MenuItem Uid="GitInit" Header="Initialize a local Git repository" Click="InitializeGitRepository"/>
+                                    </MenuItem>
+                                    <MenuItem Header="Build" CommandParameter="Build" Click="RunBuildAction"/>
+                                    <MenuItem Header="Rebuild" CommandParameter="Rebuild" Click="RunBuildAction"/>
+                                    <MenuItem Header="Clean" CommandParameter="Clean" Click="RunBuildAction"/>
+                                    <MenuItem Header="Restore NuGet Packages" CommandParameter="Restore" Click="RunBuildAction" Visibility="Collapsed"/>
+                                    <MenuItem Header="Publish" CommandParameter="Publish" Click="RunBuildAction"/>
+                                    <MenuItem Uid="Properties" Header="Properties (Alt + Enter)" Click="ShowProjectProperties" Visibility="Collapsed"/>
+                                    <MenuItem Uid="SetStartup" Header="Set as Startup Project" Click="SetStartupProject" Visibility="Collapsed"/>
+                                    <MenuItem Uid="UnloadProject" Header="Unload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
+                                    <MenuItem Uid="ReloadProject" Header="Reload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
+                                    <MenuItem Uid="AddMenu" Header="Add" Visibility="Collapsed">
+                                        <MenuItem Header="New Project..." IsEnabled="False"/>
+                                        <MenuItem Header="Existing Project..." IsEnabled="False"/>
+                                        <MenuItem Header="New Item..." IsEnabled="False"/>
+                                        <MenuItem Header="Existing Item..." IsEnabled="False"/>
+                                        <MenuItem Header="New Solution Folder" IsEnabled="False"/>
+                                    </MenuItem>
+                                </ContextMenu>
+                                <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="{DynamicResource Color36575C}"/>
+                                <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="{DynamicResource Color344956}"/>
+                                <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="{DynamicResource ColorFFFFFF}"/>
+                            </TreeView.Resources>
+                            <TreeView.ItemTemplate>
+                                <HierarchicalDataTemplate DataType="{x:Type local:ExplorerNode}" ItemsSource="{Binding Children}">
+                                    <!-- Every row is as high as the others (MinHeight): a row of text is higher than one with the folder icon,
+                                         and with rows of two heights the panel kept correcting where its last page begins, measuring again
+                                         without end when the tree was scrolled to its end (the UI thread at 100% CPU). -->
+                                    <StackPanel Orientation="Horizontal" ToolTip="{Binding PathHint}" Margin="0,2" MinHeight="18"
+                                                MouseLeftButtonDown="ActivateTreeItem" ContextMenuOpening="ConfigureExplorerContextMenu"
+                                                Background="Transparent" ContextMenu="{StaticResource ExplorerMenu}">
+                                        <Grid x:Name="GitBadge" Width="15" Height="12" VerticalAlignment="Center"
+                                              Visibility="Collapsed">
+                                            <Grid x:Name="GitLock" Width="12" Height="12" HorizontalAlignment="Left"
+                                                  Visibility="Collapsed" ToolTip="Git: 변경 없음"
+                                                  AutomationProperties.Name="Git 변경 없음">
+                                                <Path Data="M4,5.5 V3.5 A2,2 0 0 1 8,3.5 V5.5" Stroke="{DynamicResource Brush5AA9E6}"
+                                                      StrokeThickness="1.4"/>
+                                                <Path Data="M2,5.5 H10 V11 H2 Z" Fill="{DynamicResource Brush5AA9E6}"/>
+                                            </Grid>
+                                            <Path x:Name="GitCheck" Data="M2,6.5 L5,9.5 L10.5,2.5" Stroke="{DynamicResource BrushF0606A}"
+                                                  StrokeThickness="1.8" Width="12" Height="12" HorizontalAlignment="Left"
+                                                  Visibility="Collapsed" ToolTip="Git: 변경됨"
+                                                  AutomationProperties.Name="Git 변경됨"/>
+                                        </Grid>
+                                        <Grid Width="24" VerticalAlignment="Center">
+                                            <TextBlock x:Name="NodeGlyph" Text="{Binding Icon}" Foreground="{DynamicResource Brush87D7CE}" FontSize="11"/>
+                                            <Image x:Name="FolderIcon" Source="{x:Static local:ShellIcons.Folder}"
+                                                   Width="16" Height="16" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                            <!-- Over the corner of a project: a play mark when it can be started, a library mark when not. -->
+                                            <Canvas x:Name="ExeBadge" Width="9" Height="9" HorizontalAlignment="Left"
+                                                    VerticalAlignment="Bottom" Margin="12,0,0,-2" Visibility="Collapsed"
+                                                    ToolTip="실행 프로젝트 (Exe / WinExe)" AutomationProperties.Name="실행 프로젝트">
+                                                <Path Data="M1,0.5 L8.5,4.5 L1,8.5 Z" Fill="#4CC38A"
+                                                      Stroke="{DynamicResource Brush202633}" StrokeThickness="0.8"/>
+                                            </Canvas>
+                                            <Canvas x:Name="LibraryBadge" Width="9" Height="9" HorizontalAlignment="Left"
+                                                    VerticalAlignment="Bottom" Margin="12,0,0,-2" Visibility="Collapsed"
+                                                    ToolTip="라이브러리 프로젝트" AutomationProperties.Name="라이브러리 프로젝트">
+                                                <Path Data="M0.5,0.5 H3 V8.5 H0.5 Z M3.5,0.5 H6 V8.5 H3.5 Z M6.4,1.6 L8.2,1.1 L9,8.2 L7.2,8.6 Z"
+                                                      Fill="{DynamicResource BrushB8C0CF}"
+                                                      Stroke="{DynamicResource Brush202633}" StrokeThickness="0.5"/>
+                                            </Canvas>
+                                            <!-- Over the corner: a red mark, for a referenced project that is not there. -->
+                                            <Canvas x:Name="ErrorBadge" Width="10" Height="10" HorizontalAlignment="Left"
+                                                    VerticalAlignment="Bottom" Margin="9,0,0,-2" Visibility="Collapsed"
+                                                    ToolTip="프로젝트 파일을 찾을 수 없습니다." AutomationProperties.Name="참조 오류">
+                                                <Ellipse Width="10" Height="10" Fill="#E5484D"
+                                                         Stroke="{DynamicResource Brush202633}" StrokeThickness="0.8"/>
+                                                <Path Data="M5,2.2 V5.8 M5,7.3 V8" Stroke="White" StrokeThickness="1.5"/>
+                                            </Canvas>
+                                            <!-- Over the corner of the folder: a box, for the root of a Go module. -->
+                                            <Canvas x:Name="ModuleBadge" Width="10" Height="10" HorizontalAlignment="Left"
+                                                    VerticalAlignment="Bottom" Margin="9,0,0,-1" Visibility="Collapsed"
+                                                    ToolTip="Go module (go.mod)" AutomationProperties.Name="Go module">
+                                                <Path Data="M5,0.5 L9.3,2.8 V7.2 L5,9.5 L0.7,7.2 V2.8 Z" Fill="#00ADD8"
+                                                      Stroke="{DynamicResource Brush202633}" StrokeThickness="0.8"/>
+                                                <Path Data="M0.9,2.9 L5,5.1 L9.1,2.9 M5,5.1 V9.3" Stroke="White" StrokeThickness="0.9"/>
+                                            </Canvas>
+                                        </Grid>
+                                        <TextBlock x:Name="NodeName" Text="{Binding DisplayName}" VerticalAlignment="Center"/>
+                                        <TextBox x:Name="RenameBox" MinWidth="110" Visibility="Collapsed"
+                                                 IsVisibleChanged="RenameBoxVisibilityChanged"
+                                                 PreviewKeyDown="HandleRenameBoxKey" LostKeyboardFocus="CancelInlineRename"/>
+                                        <TextBlock x:Name="LoadingIcon" Text="⌛" Margin="6,0,0,0" Foreground="{DynamicResource BrushF5CF80}"
+                                                   VerticalAlignment="Center" Visibility="Collapsed" ToolTip="프로젝트 분석 중"
+                                                   AutomationProperties.Name="프로젝트 분석 중"/>
+                                    </StackPanel>
+                                    <HierarchicalDataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding IsRenaming}" Value="True">
+                                            <Setter TargetName="NodeName" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="RenameBox" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsFolder}" Value="True">
+                                            <Setter TargetName="NodeGlyph" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="FolderIcon" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasError}" Value="True">
+                                            <Setter TargetName="ErrorBadge" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsGoModule}" Value="True">
+                                            <Setter TargetName="ModuleBadge" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding GitState}" Value="Unchanged">
+                                            <Setter TargetName="GitBadge" Property="Visibility" Value="Visible"/>
+                                            <Setter TargetName="GitLock" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding GitState}" Value="Changed">
+                                            <Setter TargetName="GitBadge" Property="Visibility" Value="Visible"/>
+                                            <Setter TargetName="GitCheck" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsLoading}" Value="True">
+                                            <Setter TargetName="LoadingIcon" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsStartup}" Value="True">
+                                            <Setter TargetName="NodeName" Property="FontWeight" Value="Bold"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding ProjectKind}" Value="Exe">
+                                            <Setter TargetName="ExeBadge" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding ProjectKind}" Value="Library">
+                                            <Setter TargetName="LibraryBadge" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsUnloaded}" Value="True">
+                                            <Setter TargetName="ExeBadge" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="LibraryBadge" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="NodeGlyph" Property="Text" Value="⊘"/>
+                                            <Setter TargetName="NodeGlyph" Property="FontSize" Value="14"/>
+                                            <Setter TargetName="NodeGlyph" Property="Opacity" Value="0.6"/>
+                                            <Setter TargetName="NodeName" Property="Opacity" Value="0.6"/>
+                                            <Setter TargetName="LoadingIcon" Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </HierarchicalDataTemplate.Triggers>
+                                </HierarchicalDataTemplate>
+                            </TreeView.ItemTemplate>
+                        </local:ExplorerTreeView>
+                        </DockPanel>
+                        </DockPanel>
+                        <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                      Background="{DynamicResource Brush373F50}" ResizeBehavior="PreviousAndNext"/>
+                        <DockPanel Grid.Row="2">
+                        <Border DockPanel.Dock="Bottom" Background="{DynamicResource Brush30394A}">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="GitTab" Content="Git Changes" IsChecked="True"
+                                             Style="{StaticResource ExplorerTab}" Checked="SwitchLowerTab"/>
+                                <RadioButton x:Name="PropertiesTab" Content="Properties"
+                                             Style="{StaticResource ExplorerTab}" Checked="SwitchLowerTab"/>
+                                <!-- There once a commit is chosen in a "Git Repository" tab. -->
+                                <RadioButton x:Name="CommitTab" Content="Git Commit" Visibility="Collapsed"
+                                             Style="{StaticResource ExplorerTab}" Checked="SwitchLowerTab"/>
                             </StackPanel>
                         </Border>
                         <Grid>
-                        <DockPanel x:Name="GitPane" Visibility="Collapsed" Margin="8">
+                        <DockPanel x:Name="GitPane">
+                            <Border DockPanel.Dock="Top" Background="{DynamicResource Brush30394A}" Padding="12,6">
+                                <TextBlock x:Name="GitHeader" Text="Git Changes" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </Border>
+                        <DockPanel Margin="8">
                             <DockPanel DockPanel.Dock="Top">
                                 <Button DockPanel.Dock="Right" Content="⟳" Padding="6,0" Margin="6,0,0,0"
                                         Click="RefreshGitChanges" ToolTip="새로 고침"
@@ -616,6 +911,9 @@
                                                     Background="Transparent" ContextMenuOpening="RememberGitFolder">
                                             <StackPanel.ContextMenu>
                                                 <ContextMenu>
+                                                    <MenuItem Header="Stage" Tag="Stage" Click="StageGitFolder"/>
+                                                    <MenuItem Header="Unstage" Tag="Unstage" Click="UnstageGitFolder"/>
+                                                    <MenuItem Header="Undo Changes" Tag="Undo" Click="UndoGitFolder"/>
                                                     <MenuItem Header="Add to .gitignore" Click="IgnoreGitFolder"/>
                                                 </ContextMenu>
                                             </StackPanel.ContextMenu>
@@ -658,166 +956,58 @@
                                 </ListBox.GroupStyle>
                             </ListBox>
                         </DockPanel>
-                        <DockPanel x:Name="SolutionPane">
-                        <Grid DockPanel.Dock="Top" Margin="8,6,8,0">
-                            <TextBox x:Name="ExplorerSearch" Padding="4,2" Background="{DynamicResource Brush151922}"
-                                     Foreground="{DynamicResource BrushEDF0F6}" CaretBrush="{DynamicResource BrushEDF0F6}"
-                                     TextChanged="ExplorerSearchChanged" PreviewKeyDown="ExplorerSearchKeyDown"
-                                     ToolTip="이름에 이 텍스트가 들어 있는 파일만 표시 (Esc: 지우기)"
-                                     AutomationProperties.Name="Search Solution Explorer"/>
-                            <TextBlock x:Name="ExplorerSearchHint" Text="Search Solution Explorer" Margin="8,0,0,0"
-                                       VerticalAlignment="Center" IsHitTestVisible="False" Opacity="0.55"
-                                       Foreground="{DynamicResource BrushB8C0CF}"/>
+                        </DockPanel>
+                        <TextBlock x:Name="PropertiesHint" Visibility="Collapsed" Margin="12" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource BrushB8C0CF}"
+                                   Text="표시할 속성이 없습니다. 솔루션 탐색기에서 프로젝트에 속한 파일의 오른쪽 클릭 메뉴에서 &quot;속성&quot;을 실행하세요."/>
+                        <ContentControl x:Name="FilePropertiesPane" Visibility="Collapsed"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                        <!-- The commit chosen in a "Git Repository" tab: its message and the files it changed. -->
+                        <DockPanel x:Name="CommitPane" Visibility="Collapsed">
+                            <Border DockPanel.Dock="Top" Background="{DynamicResource Brush30394A}" Padding="12,6">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="✕" Padding="6,1" Click="CloseCommitPane" ToolTip="닫기"
+                                            AutomationProperties.Name="Git Commit 창 닫기"/>
+                                    <TextBlock Text="Git Commit" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Border>
+                            <DockPanel Margin="8">
+                                <DockPanel DockPanel.Dock="Top">
+                                    <TextBlock Text="ID:" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="CommitId" IsReadOnly="True" BorderThickness="0" Background="Transparent" Margin="6,0,0,0"
+                                             Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Consolas" VerticalAlignment="Center"
+                                             AutomationProperties.Name="Commit ID"/>
+                                </DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="Message:" Margin="0,6,0,3"/>
+                                <TextBox x:Name="CommitText" DockPanel.Dock="Top" IsReadOnly="True" TextWrapping="Wrap" Padding="4" MaxHeight="140"
+                                         AcceptsReturn="True" TextChanged="CommitTextChanged" CaretBrush="{DynamicResource BrushEDF0F6}"
+                                         VerticalScrollBarVisibility="Auto" Background="{DynamicResource Brush151922}"
+                                         Foreground="{DynamicResource BrushEDF0F6}" BorderBrush="{DynamicResource Brush373F50}"
+                                         AutomationProperties.Name="Commit message"/>
+                                <DockPanel DockPanel.Dock="Top" Margin="0,6,0,0">
+                                    <Button x:Name="AmendButton" DockPanel.Dock="Left" Content="Amend" Padding="12,4" IsEnabled="False"
+                                            Click="AmendCommitMessage" ToolTip="수정한 메시지로 이 커밋의 메시지를 바꿉니다."
+                                            AutomationProperties.Name="Amend"/>
+                                    <TextBlock x:Name="AmendHint" Margin="8,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource BrushB8C0CF}"/>
+                                </DockPanel>
+                                <DockPanel DockPanel.Dock="Top" Margin="0,8,0,0">
+                                    <TextBlock x:Name="CommitDate" DockPanel.Dock="Right" Foreground="{DynamicResource BrushB8C0CF}"/>
+                                    <TextBlock x:Name="CommitAuthor" TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                                <TextBlock x:Name="CommitFilesHeader" DockPanel.Dock="Top" Text="Changes (0)" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                                <TreeView x:Name="CommitFiles" Background="Transparent" BorderThickness="0" Padding="0,2"
+                                          Foreground="{DynamicResource BrushEDF0F6}" AutomationProperties.Name="Commit files"
+                                          MouseDoubleClick="OpenCommitFile" PreviewKeyDown="CommitFilesKeyDown">
+                                    <TreeView.Resources>
+                                        <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="{DynamicResource Color36575C}"/>
+                                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="{DynamicResource Color344956}"/>
+                                        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="{DynamicResource ColorFFFFFF}"/>
+                                    </TreeView.Resources>
+                                </TreeView>
+                            </DockPanel>
+                        </DockPanel>
                         </Grid>
-                        <TreeView x:Name="SolutionTree" Background="Transparent" BorderThickness="0"
-                                  Padding="6,8" VirtualizingStackPanel.IsVirtualizing="True"
-                                  VirtualizingStackPanel.VirtualizationMode="Recycling" PreviewKeyDown="ActivateTreeSelection"
-                                  SelectedItemChanged="ExplorerSelectionChanged" ItemsPanel="{StaticResource ExplorerPanel}"
-                                  PreviewMouseDown="SelectExplorerItemOnRightClick">
-                            <TreeView.ItemContainerStyle>
-                                <Style TargetType="TreeViewItem">
-                                    <Setter Property="Foreground" Value="{DynamicResource BrushEDF0F6}"/>
-                                    <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
-                                    <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
-                                    <Setter Property="ItemsPanel" Value="{StaticResource ExplorerPanel}"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsHidden}" Value="True">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </TreeView.ItemContainerStyle>
-                            <TreeView.Resources>
-                                <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="{DynamicResource Color36575C}"/>
-                                <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="{DynamicResource Color344956}"/>
-                                <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="{DynamicResource ColorFFFFFF}"/>
-                            </TreeView.Resources>
-                            <TreeView.ItemTemplate>
-                                <HierarchicalDataTemplate DataType="{x:Type local:ExplorerNode}" ItemsSource="{Binding Children}">
-                                    <StackPanel Orientation="Horizontal" ToolTip="{Binding PathHint}" Margin="0,2"
-                                                MouseLeftButtonDown="ActivateTreeItem" ContextMenuOpening="ConfigureExplorerContextMenu"
-                                                Background="Transparent">
-                                        <StackPanel.ContextMenu>
-                                            <ContextMenu>
-                                                <MenuItem Uid="NewItem" Header="새 항목" Visibility="Collapsed">
-                                                    <MenuItem Uid="PythonFile" Header="파이썬 파일" Click="AddExplorerItem"/>
-                                                    <MenuItem Uid="GoFile" Header="Go 파일" Click="AddExplorerItem"/>
-                                                    <MenuItem Uid="Directory" Header="디렉터리" Click="AddExplorerItem"/>
-                                                </MenuItem>
-                                                <MenuItem Uid="OpenFolder" Header="Open In File Explorer" Click="OpenExplorerFolder"/>
-                                                <MenuItem Uid="CopyPath" Header="Copy Full Path" Click="CopyExplorerPath" Visibility="Collapsed"/>
-                                                <MenuItem Header="Build" CommandParameter="Build" Click="RunBuildAction"/>
-                                                <MenuItem Header="Rebuild" CommandParameter="Rebuild" Click="RunBuildAction"/>
-                                                <MenuItem Header="Clean" CommandParameter="Clean" Click="RunBuildAction"/>
-                                                <MenuItem Header="Restore NuGet Packages" CommandParameter="Restore" Click="RunBuildAction" Visibility="Collapsed"/>
-                                                <MenuItem Header="Publish" CommandParameter="Publish" Click="RunBuildAction"/>
-                                                <MenuItem Uid="Properties" Header="Properties (Alt + Enter)" Click="ShowProjectProperties" Visibility="Collapsed"/>
-                                                <MenuItem Uid="SetStartup" Header="Set as Startup Project" Click="SetStartupProject" Visibility="Collapsed"/>
-                                                <MenuItem Uid="UnloadProject" Header="Unload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
-                                                <MenuItem Uid="ReloadProject" Header="Reload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
-                                                <MenuItem Uid="AddMenu" Header="Add" Visibility="Collapsed">
-                                                    <MenuItem Header="New Project..." IsEnabled="False"/>
-                                                    <MenuItem Header="Existing Project..." IsEnabled="False"/>
-                                                    <MenuItem Header="New Item..." IsEnabled="False"/>
-                                                    <MenuItem Header="Existing Item..." IsEnabled="False"/>
-                                                    <MenuItem Header="New Solution Folder" IsEnabled="False"/>
-                                                </MenuItem>
-                                            </ContextMenu>
-                                        </StackPanel.ContextMenu>
-                                        <Grid x:Name="GitBadge" Width="15" Height="12" VerticalAlignment="Center"
-                                              Visibility="Collapsed">
-                                            <Grid x:Name="GitLock" Width="12" Height="12" HorizontalAlignment="Left"
-                                                  Visibility="Collapsed" ToolTip="Git: 변경 없음"
-                                                  AutomationProperties.Name="Git 변경 없음">
-                                                <Path Data="M4,5.5 V3.5 A2,2 0 0 1 8,3.5 V5.5" Stroke="{DynamicResource Brush5AA9E6}"
-                                                      StrokeThickness="1.4"/>
-                                                <Path Data="M2,5.5 H10 V11 H2 Z" Fill="{DynamicResource Brush5AA9E6}"/>
-                                            </Grid>
-                                            <Path x:Name="GitCheck" Data="M2,6.5 L5,9.5 L10.5,2.5" Stroke="{DynamicResource BrushF0606A}"
-                                                  StrokeThickness="1.8" Width="12" Height="12" HorizontalAlignment="Left"
-                                                  Visibility="Collapsed" ToolTip="Git: 변경됨"
-                                                  AutomationProperties.Name="Git 변경됨"/>
-                                        </Grid>
-                                        <Grid Width="24" VerticalAlignment="Center">
-                                            <TextBlock x:Name="NodeGlyph" Text="{Binding Icon}" Foreground="{DynamicResource Brush87D7CE}" FontSize="11"/>
-                                            <Image x:Name="FolderIcon" Source="{x:Static local:ShellIcons.Folder}"
-                                                   Width="16" Height="16" HorizontalAlignment="Left" Visibility="Collapsed"/>
-                                            <!-- Over the corner of a project: a play mark when it can be started, a library mark when not. -->
-                                            <Canvas x:Name="ExeBadge" Width="9" Height="9" HorizontalAlignment="Left"
-                                                    VerticalAlignment="Bottom" Margin="12,0,0,-2" Visibility="Collapsed"
-                                                    ToolTip="실행 프로젝트 (Exe / WinExe)" AutomationProperties.Name="실행 프로젝트">
-                                                <Path Data="M1,0.5 L8.5,4.5 L1,8.5 Z" Fill="#4CC38A"
-                                                      Stroke="{DynamicResource Brush202633}" StrokeThickness="0.8"/>
-                                            </Canvas>
-                                            <Canvas x:Name="LibraryBadge" Width="9" Height="9" HorizontalAlignment="Left"
-                                                    VerticalAlignment="Bottom" Margin="12,0,0,-2" Visibility="Collapsed"
-                                                    ToolTip="라이브러리 프로젝트" AutomationProperties.Name="라이브러리 프로젝트">
-                                                <Path Data="M0.5,0.5 H3 V8.5 H0.5 Z M3.5,0.5 H6 V8.5 H3.5 Z M6.4,1.6 L8.2,1.1 L9,8.2 L7.2,8.6 Z"
-                                                      Fill="{DynamicResource BrushB8C0CF}"
-                                                      Stroke="{DynamicResource Brush202633}" StrokeThickness="0.5"/>
-                                            </Canvas>
-                                            <!-- Over the corner of the folder: a box, for the root of a Go module. -->
-                                            <Canvas x:Name="ModuleBadge" Width="10" Height="10" HorizontalAlignment="Left"
-                                                    VerticalAlignment="Bottom" Margin="9,0,0,-1" Visibility="Collapsed"
-                                                    ToolTip="Go module (go.mod)" AutomationProperties.Name="Go module">
-                                                <Path Data="M5,0.5 L9.3,2.8 V7.2 L5,9.5 L0.7,7.2 V2.8 Z" Fill="#00ADD8"
-                                                      Stroke="{DynamicResource Brush202633}" StrokeThickness="0.8"/>
-                                                <Path Data="M0.9,2.9 L5,5.1 L9.1,2.9 M5,5.1 V9.3" Stroke="White" StrokeThickness="0.9"/>
-                                            </Canvas>
-                                        </Grid>
-                                        <TextBlock x:Name="NodeName" Text="{Binding DisplayName}" VerticalAlignment="Center"/>
-                                        <TextBox x:Name="RenameBox" MinWidth="110" Visibility="Collapsed"
-                                                 IsVisibleChanged="RenameBoxVisibilityChanged"
-                                                 PreviewKeyDown="HandleRenameBoxKey" LostKeyboardFocus="CancelInlineRename"/>
-                                        <TextBlock x:Name="LoadingIcon" Text="⌛" Margin="6,0,0,0" Foreground="{DynamicResource BrushF5CF80}"
-                                                   VerticalAlignment="Center" Visibility="Collapsed" ToolTip="프로젝트 분석 중"
-                                                   AutomationProperties.Name="프로젝트 분석 중"/>
-                                    </StackPanel>
-                                    <HierarchicalDataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding IsRenaming}" Value="True">
-                                            <Setter TargetName="NodeName" Property="Visibility" Value="Collapsed"/>
-                                            <Setter TargetName="RenameBox" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsFolder}" Value="True">
-                                            <Setter TargetName="NodeGlyph" Property="Visibility" Value="Collapsed"/>
-                                            <Setter TargetName="FolderIcon" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsGoModule}" Value="True">
-                                            <Setter TargetName="ModuleBadge" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding GitState}" Value="Unchanged">
-                                            <Setter TargetName="GitBadge" Property="Visibility" Value="Visible"/>
-                                            <Setter TargetName="GitLock" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding GitState}" Value="Changed">
-                                            <Setter TargetName="GitBadge" Property="Visibility" Value="Visible"/>
-                                            <Setter TargetName="GitCheck" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsLoading}" Value="True">
-                                            <Setter TargetName="LoadingIcon" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsStartup}" Value="True">
-                                            <Setter TargetName="NodeName" Property="FontWeight" Value="Bold"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding ProjectKind}" Value="Exe">
-                                            <Setter TargetName="ExeBadge" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding ProjectKind}" Value="Library">
-                                            <Setter TargetName="LibraryBadge" Property="Visibility" Value="Visible"/>
-                                        </DataTrigger>
-                                        <DataTrigger Binding="{Binding IsUnloaded}" Value="True">
-                                            <Setter TargetName="ExeBadge" Property="Visibility" Value="Collapsed"/>
-                                            <Setter TargetName="LibraryBadge" Property="Visibility" Value="Collapsed"/>
-                                            <Setter TargetName="NodeGlyph" Property="Text" Value="⊘"/>
-                                            <Setter TargetName="NodeGlyph" Property="FontSize" Value="14"/>
-                                            <Setter TargetName="NodeGlyph" Property="Opacity" Value="0.6"/>
-                                            <Setter TargetName="NodeName" Property="Opacity" Value="0.6"/>
-                                            <Setter TargetName="LoadingIcon" Property="Visibility" Value="Collapsed"/>
-                                        </DataTrigger>
-                                    </HierarchicalDataTemplate.Triggers>
-                                </HierarchicalDataTemplate>
-                            </TreeView.ItemTemplate>
-                        </TreeView>
                         </DockPanel>
                         </Grid>
                     </DockPanel>

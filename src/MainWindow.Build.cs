@@ -14,6 +14,19 @@ public partial class MainWindow
 
     private async void RunBuildAction(object sender, RoutedEventArgs e) => await RunBuildActionAsync(sender);
 
+    // Whether a project file names a target of Android ("net10.0-android").
+    private static bool TargetsAndroid(string projectPath)
+    {
+        try
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(System.IO.File.ReadAllText(projectPath), @"net\d+\.\d+-android");
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     // true when the action ran and ended without an error.
     private async Task<bool> RunBuildActionAsync(object sender)
     {
@@ -28,6 +41,21 @@ public partial class MainWindow
         if (!isSolution && (project is null || node.SolutionEntryId != project.Id) ||
             isSolution && action == ProjectAction.Publish || !isSolution && action == ProjectAction.Restore)
             return false;
+
+        // "Publish" of a project for Android: it is built and installed on the device chosen in the toolbar.
+        if (action == ProjectAction.Publish && project?.Path is { } androidProject && TargetsAndroid(androidProject))
+        {
+            if (DevicePicker.Visibility != Visibility.Visible || DevicePicker.SelectedItem is not AndroidDevice { Id.Length: > 0, IsPairing: false })
+                await RefreshDevicesAsync();
+            if (DevicePicker.Visibility == Visibility.Visible && DevicePicker.SelectedItem is AndroidDevice { Id.Length: > 0, IsPairing: false } device)
+                return await RunOnAndroidAsync(node.Name, androidProject, device, debug: false, install: true);
+            MessageBox.Show(this,
+                DevicePicker.Visibility == Visibility.Visible
+                    ? "배포할 Device가 선택되지 않았습니다.\n툴바의 Device에서 에뮬레이터나 연결된 기기를 선택한 뒤 다시 시도하세요."
+                    : "배포할 Device를 알 수 없습니다.\n이 프로젝트를 Startup Project로 지정하고 툴바의 Device에서 기기를 선택한 뒤 다시 시도하세요.",
+                $"Publish - {node.Name}", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
 
         // Before anything is asked about the projects: whether one is up to date is judged from the
         // files on disk, so the files being edited are saved first. Clean builds nothing.
@@ -89,6 +117,8 @@ public partial class MainWindow
         finally
         {
             timer.Stop();
+            // What was built is looked at anew by "Go to Definition".
+            MetadataSource.Forget();
             if (!closing)
             {
                 BuildOutputTab.Content = "빌드 출력";
@@ -123,7 +153,7 @@ public partial class MainWindow
     // The pane under the editors holds the build output and the results of Find All.
     private void ShowBottomPane(bool findResults)
     {
-        (findResults ? FindResultsTab : BuildOutputTab).IsChecked = true;
+        (findResults ? FindTab(shownFindPane) : BuildOutputTab).IsChecked = true;
         if (BuildOutputPane.Visibility == Visibility.Visible)
             return;
 

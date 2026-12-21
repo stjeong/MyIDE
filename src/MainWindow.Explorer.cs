@@ -42,13 +42,90 @@ public partial class MainWindow
         return $"{parent}/{id}";
     }
 
+    // The editor tabs as they stand, for the next time the solution or folder is opened. While it
+    // is still being opened the tabs of last time are not back yet, so nothing is written.
+    private void SaveOpenEditors(string workspacePath, ExplorerRename? rename)
+    {
+        if (StringComparer.OrdinalIgnoreCase.Equals(editorsNotRestored, workspacePath))
+            return;
+        var tabs = AllTabs().Where(tab => tab.Content is not DiffView && tab.Tag is EditorTab editor &&
+            !MetadataSource.IsGenerated(editor.Path)).ToArray();
+        var front = EditorTabs.SelectedItem as TabItem;
+        new OpenEditorsState(
+            tabs.Select(tab => (EditorTab)tab.Tag)
+                .Select(editor => new OpenEditorsState.Entry(rename?.MapPath(editor.Path) ?? editor.Path, editor.Editor.CaretOffset,
+                    editor.Project?.Path is { } project ? rename?.MapPath(project) ?? project : null)).ToArray(),
+            front is not null && tabs.Contains(front) ? rename?.MapPath(((EditorTab)front.Tag).Path) ?? ((EditorTab)front.Tag).Path : null)
+            .Save(workspacePath);
+    }
+
+    // The solution or folder whose tabs of last time are not back yet.
+    private string? editorsNotRestored;
+
+    // Opens the files that were open when the solution or folder was left, and brings the one
+    // that was in front back to the front.
+    private async Task RestoreOpenEditorsAsync(string workspacePath, CancellationToken token)
+    {
+        if (OpenEditorsState.Read(workspacePath) is not { Files.Length: > 0 } state)
+        {
+            editorsNotRestored = null;
+            return;
+        }
+        // The projects the tabs come back with are theirs alone: which project the files opened later
+        // prefer stays as it was.
+        var preferred = preferredProjectPath;
+        try
+        {
+            foreach (var file in state.Files)
+            {
+                // Left unfinished: what was kept stays as it is.
+                if (token.IsCancellationRequested || closing)
+                    return;
+                if (!File.Exists(file.Path) || FindEditorTab(file.Path) is not null)
+                    continue;
+                // With the project it applied, if the file still is in that project.
+                if (file.Project is { } applied && FindProjectOf(file.Path, applied) is { } project)
+                    await OpenEditorAsync(file.Path, project, chosen: true);
+                else
+                    await OpenEditorAsync(file.Path, FindProjectOf(file.Path));
+                if (FindEditorTab(file.Path)?.Tag is EditorTab opened)
+                {
+                    opened.Editor.CaretOffset = Math.Clamp(file.Caret, 0, opened.Editor.Document.TextLength);
+                    var line = opened.Editor.TextArea.Caret.Line;
+                    _ = Dispatcher.BeginInvoke(() => opened.Editor.ScrollToLine(line), System.Windows.Threading.DispatcherPriority.Loaded);
+                }
+            }
+            if (state.Active is { } active && FindEditorTab(active) is { } front && !token.IsCancellationRequested && !closing)
+                ActivateTab(front);
+            editorsNotRestored = null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            preferredProjectPath = preferred;
+        }
+    }
+
+    // The project of that project file, if the explorer has the file under it.
+    private ProjectSource? FindProjectOf(string path, string projectPath)
+    {
+        return workspaceRoot is { } root ? Find(root) : null;
+
+        ProjectSource? Find(ExplorerNode node) =>
+            StringComparer.OrdinalIgnoreCase.Equals(node.PathHint, path) && node.SourceProject is { } project &&
+            StringComparer.OrdinalIgnoreCase.Equals(project.Path, projectPath)
+                ? project
+                : node.Children.Select(Find).FirstOrDefault(found => found is not null);
+    }
+
     private bool SaveWorkspaceTree(ExplorerRename? rename = null, ExplorerNode? renamedNode = null)
     {
         if (workspaceRoot is null || WorkspacePath is not { } path)
             return true;
 
-        // Where the window is goes with the solution or folder too.
+        // Where the window is goes with the solution or folder too, and so do the files that are open.
         WindowPlacement.Save(rename?.MapPath(path) ?? path, this);
+        SaveOpenEditors(rename?.MapPath(path) ?? path, rename);
         var expanded = solutionLoad is null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(restoredExpanded, StringComparer.Ordinal);
@@ -129,17 +206,24 @@ public partial class MainWindow
         }
     }
 
-    // "Track Active Item in Solution Explorer": the file of the editor in front is the node selected
-    // in the explorer, where its project has it.
+    // "Track Active Item in Solution Explorer": the file of the tab in front is the node selected
+    // in the explorer, where its project has it. The tab is an editor or a comparison of one file;
+    // a project file is the node of its project.
     private void TrackActiveItem()
     {
-        if (!settings.TrackActiveItem || closing || renaming || ExplorerFiltered ||
-            EditorTabs.SelectedItem is not TabItem { Tag: EditorTab document } ||
-            SolutionTree.SelectedItem is ExplorerNode selected && IsFileNode(selected) &&
-            StringComparer.OrdinalIgnoreCase.Equals(selected.PathHint, document.Path))
+        if (!settings.TrackActiveItem || closing || renaming || ExplorerFiltered)
+            return;
+        var (path, project) = EditorTabs.SelectedItem switch
+        {
+            TabItem { Tag: EditorTab document } => (document.Path, document.Project?.Id),
+            TabItem { Content: DiffView, Tag: ToolTab compared } => (compared.Path, (Guid?)null),
+            _ => (null, null)
+        };
+        if (path is null || SolutionTree.SelectedItem is ExplorerNode { IsDependency: false } selected &&
+            CanOpenInEditor(selected) && StringComparer.OrdinalIgnoreCase.Equals(selected.PathHint, path))
             return;
 
-        if (FindFileOfProject(document.Path, null, document.Project?.Id ?? Guid.Empty) is { } chain)
+        if (FindFileOfProject(path, null, project ?? Guid.Empty, projectFiles: true) is { } chain)
             SelectExplorerChain(chain, focus: false);
     }
 
@@ -212,7 +296,18 @@ public partial class MainWindow
     private void ConfigureExplorerContextMenu(object sender, ContextMenuEventArgs e)
     {
         var header = (FrameworkElement)sender;
-        if (header.DataContext is not ExplorerNode node || (!node.IsFolder && (node.PathHint is null || node.Icon == "!")))
+        // A project below "Dependencies" has a menu of its own: it is no file of the project.
+        if (header.DataContext is ExplorerNode { IsDependency: true, IsFolder: false } reference)
+        {
+            e.Handled = true;
+            reference = reference.Original ?? reference;
+            var remove = new MenuItem { Header = "Remove", InputGestureText = "Del" };
+            remove.Click += async (_, _) => await RemoveProjectReferenceAsync(reference);
+            new ContextMenu { PlacementTarget = header, Items = { remove } }.IsOpen = true;
+            return;
+        }
+        if (header.DataContext is not ExplorerNode node || node.IsDependency ||
+            (!node.IsFolder && (node.PathHint is null || node.Icon == "!")))
         {
             e.Handled = true;
             return;
@@ -226,13 +321,31 @@ public partial class MainWindow
         var isFile = IsFileNode(node);
         item.Header = isFile ? "Open Containing Folder" : "Open In File Explorer";
         item.Tag = node;
+        // "Delete" for what the Del key works on, with a line between it and the rest.
+        var delete = Entry("Delete");
+        delete.Visibility = CanDeleteExplorerNode(node) ? Visibility.Visible : Visibility.Collapsed;
+        delete.Tag = node;
+        // A command prompt in the directory of a solution, project or directory; a file has none.
+        var terminal = Entry("OpenTerminal");
+        terminal.Visibility = isFile ? Visibility.Collapsed : Visibility.Visible;
+        terminal.Tag = node;
         var isSolution = node == activeSolution?.Root;
         var copy = Entry("CopyPath");
+        // "Git" of the solution: a repository can be made where there is none yet.
+        var git = Entry("GitMenu");
+        git.Visibility = isSolution ? Visibility.Visible : Visibility.Collapsed;
+        if (isSolution && git.Items[0] is MenuItem initialize)
+        {
+            initialize.Tag = node;
+            initialize.IsEnabled = node.PathHint is { } solutionFile && !GitStatus.IsInRepository(Path.GetDirectoryName(solutionFile)!);
+        }
         var isProject = node.SourceProject is { } project && node.SolutionEntryId == project.Id;
         // Of a project: the path of its project file.
         var hasPath = (isFile || isSolution || isProject) && node.PathHint is not null;
-        copy.Visibility = hasPath ? Visibility.Visible : Visibility.Collapsed;
-        copy.Tag = hasPath ? node.PathHint : null;
+        // In a Python or Go project every entry has one: a directory, and the project itself, its directory.
+        var copied = hasPath ? node.PathHint : folderProject is not null ? node.PathHint ?? node.DirectoryPath : null;
+        copy.Visibility = copied is not null ? Visibility.Visible : Visibility.Collapsed;
+        copy.Tag = copied;
         foreach (var action in header.ContextMenu.Items.OfType<MenuItem>().Where(menu => menu.CommandParameter is string))
         {
             var name = (string)action.CommandParameter;
@@ -255,7 +368,9 @@ public partial class MainWindow
         }
         // The properties of a project whose file this program can edit.
         var properties = Entry("Properties");
-        var hasProperties = CanEditProperties(node);
+        // Of a project its "Properties" window; of a file of a project the "속성" pane below the explorer.
+        var hasProperties = CanEditProperties(node) || HasFileProperties(node);
+        properties.Header = HasFileProperties(node) ? "Properties" : "Properties (Alt + Enter)";
         properties.Visibility = hasProperties ? Visibility.Visible : Visibility.Collapsed;
         properties.IsEnabled = projectOperation is null && !renaming;
         properties.Tag = hasProperties ? node : null;
@@ -298,6 +413,12 @@ public partial class MainWindow
                .. entries.Where(menu => menu != item && menu != copy && menu != publish && menu != properties && !builds.Contains(menu) && !loads.Contains(menu)),
                .. hasProperties ? [new Separator()] : (object[])[], properties]
             : [.. first, .. entries.Where(menu => !first.Contains(menu) && menu != add), add];
+        // "Delete" stands above the entries that open the folder, with a line between them.
+        ordered.Remove(delete);
+        var above = ordered.IndexOf(item);
+        if (above > 0 && ReferenceEquals(ordered[above - 1], copy))
+            above--;
+        ordered.InsertRange(above, delete.Visibility == Visibility.Visible ? [delete, new Separator()] : [delete]);
         if (!ordered.SequenceEqual(header.ContextMenu.Items.Cast<object>()))
         {
             header.ContextMenu.Items.Clear();
@@ -377,6 +498,28 @@ public partial class MainWindow
             }
         }
         return false;
+    }
+
+    private void OpenExplorerTerminal(object sender, RoutedEventArgs e)
+    {
+        var node = (ExplorerNode)((MenuItem)sender).Tag;
+        var directory = node.IsFolder ? node.DirectoryPath : Path.GetDirectoryName(node.PathHint!);
+        while (directory is not null && !Directory.Exists(directory))
+            directory = Path.GetDirectoryName(directory);
+        if (directory is null)
+            return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe")
+            {
+                WorkingDirectory = directory, UseShellExecute = true
+            })?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            MessageBox.Show(this, error.Message, "터미널", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void OpenExplorerFolder(object sender, RoutedEventArgs e)

@@ -20,6 +20,8 @@
                     <CheckBox x:Name="RunAtStartupOption" Content="Run at startup" Margin="0,10,0,0"
                               Foreground="{DynamicResource BrushEDF0F6}"
                               ToolTip="Windows에 로그인할 때 MyIDE를 실행합니다. (HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)"/>
+                    <Button Content="MyIDE 로그 파일 보기" Click="ShowLog" HorizontalAlignment="Left" Margin="0,14,0,0" Padding="10,4"
+                            ToolTip="실행 중에 생긴 오류를 적어 둔 로그 파일(myide.log)을 엽니다. 시작 메뉴에 uNote가 있으면 uNote로, 없으면 메모장으로 엽니다."/>
                     <GroupBox Header="Tabs" Margin="0,16,0,0" Padding="10,8" Foreground="{DynamicResource BrushEDF0F6}"
                               BorderBrush="{DynamicResource BrushControlBorder}">
                         <StackPanel>
@@ -40,6 +42,16 @@
                     <TextBlock x:Name="ThemeNote" Foreground="{DynamicResource BrushB8C0CF}" Margin="0,0,0,10"
                                TextWrapping="Wrap"/>
                     <StackPanel x:Name="ColorRows"/>
+                </StackPanel>
+            </TabItem>
+            <TabItem Header="확장">
+                <StackPanel>
+                    <TextBlock Text="XmlCodeGenerator (xml + xslt → cs)" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                    <CheckBox x:Name="XsltScriptsOption" Content="XSLT의 스크립트(msxsl:script) 실행 허용"
+                              Foreground="{DynamicResource BrushEDF0F6}"/>
+                    <TextBlock Foreground="{DynamicResource BrushB8C0CF}" Margin="20,6,0,0" TextWrapping="Wrap" MaxWidth="460"
+                               HorizontalAlignment="Left"
+                               Text="스타일시트 안의 C#/JScript 코드가 이 컴퓨터에서 실행됩니다. 믿을 수 있는 프로젝트에서만 켜세요. 켜면 변환을 .NET Framework로 수행합니다."/>
                 </StackPanel>
             </TabItem>
         </TabControl>

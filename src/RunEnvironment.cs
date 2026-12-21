@@ -123,6 +123,29 @@ internal static class PosixText
         return argument;
     }
 
+    // Lines of a bash script that activate the conda environment a python is in, bin being the
+    // directory of that python; they do nothing for a python that is in none. Without a conda to
+    // ask, the directory is put first on the PATH.
+    public static IEnumerable<string> CondaActivation(string bin)
+    {
+        var place = QuotePath(bin);
+        return
+        [
+            $"myide_env=$(cd {place}/.. 2>/dev/null && pwd)",
+            "if [ -n \"$myide_env\" ] && [ -d \"$myide_env/conda-meta\" ]; then",
+            "  for myide_conda in \"$myide_env/bin/conda\" \"$myide_env/../../bin/conda\" \"$myide_env/../../condabin/conda\" " +
+            "\"$(command -v conda 2>/dev/null)\" \"$HOME/miniconda3/bin/conda\" \"$HOME/anaconda3/bin/conda\" \"$HOME/miniforge3/bin/conda\"; do",
+            "    if [ -f \"$myide_conda\" ] && [ -x \"$myide_conda\" ]; then",
+            "      eval \"$(\"$myide_conda\" shell.bash hook 2>/dev/null)\" && conda activate \"$myide_env\"",
+            "      break",
+            "    fi",
+            "  done",
+            "  case \":$PATH:\" in *\":$myide_env/bin:\"*) ;; *) export PATH=\"$myide_env/bin:$PATH\" ;; esac",
+            "fi",
+            "unset myide_env myide_conda"
+        ];
+    }
+
     // The value of an environment variable for WSL: an absolute path of this computer that exists,
     // or a list of such with ";" between, is given as the paths there (with ":" between); any other
     // value as it is.
@@ -153,7 +176,29 @@ internal static class PosixText
 
     // The environments "conda env list" names in the distribution, with the directory of each;
     // empty where there is no conda. One without a name is called by its directory.
-    public static List<(string Name, string Directory)> CondaEnvironments(string distribution)
+    // Asked once for a distribution while the program runs; refresh: asked again.
+    public static List<(string Name, string Directory)> CondaEnvironments(string distribution, bool refresh = false)
+    {
+        lock (CondaLists)
+        {
+            if (!refresh && CondaLists.TryGetValue(distribution, out var known))
+                return [.. known];
+        }
+        var listed = ListCondaEnvironments(distribution);
+        lock (CondaLists)
+            CondaLists[distribution] = listed;
+        return [.. listed];
+    }
+
+    public static bool CondaEnvironmentsKnown(string distribution)
+    {
+        lock (CondaLists)
+            return CondaLists.ContainsKey(distribution);
+    }
+
+    private static readonly Dictionary<string, List<(string Name, string Directory)>> CondaLists = new(StringComparer.OrdinalIgnoreCase);
+
+    private static List<(string Name, string Directory)> ListCondaEnvironments(string distribution)
     {
         var found = new List<(string Name, string Directory)>();
         var lines = LinesFromWsl(distribution, true,

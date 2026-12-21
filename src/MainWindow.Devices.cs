@@ -7,10 +7,27 @@ using System.Windows;
 namespace MyIDE;
 
 // An Android emulator that exists on this computer, or a device that adb sees.
-// Id: the name of the emulator (AVD), or the serial number of the device.
+// Id: the name of the emulator (AVD), or the serial number of the device. A device connected by
+// wireless debugging has "adb-SERIAL-xxxx._adb-tls-connect._tcp" or "address:port" for a serial.
+// "pair:address:port" is no device yet but one that waits to be paired, and "pair:" the item
+// that asks for the address of one.
 internal sealed record AndroidDevice(bool IsEmulator, string Id, string Name, string State)
 {
-    public string Display => Id.Length == 0 ? Name
+    public const string Pairing = "pair:";
+
+    public bool IsPairing => Id.StartsWith(Pairing, StringComparison.Ordinal);
+
+    public bool IsWireless => !IsEmulator && !IsPairing &&
+        (Id.Contains("._adb", StringComparison.Ordinal) || Regex.IsMatch(Id, @"^[\w.\-\[\]:]+:\d+$"));
+
+    // "R58M1234" of "adb-R58M1234-AbCdEf._adb-tls-connect._tcp"; else the serial as it is.
+    private string ShortId => Regex.Match(Id, @"^adb-(.+)-[^-]+\._adb") is { Success: true } match ? match.Groups[1].Value : Id;
+
+    public string Display => Id.Length == 0 || IsPairing ? Name
+        : IsWireless ? $"{Name} · 무선 기기 {ShortId}" + State switch
+        {
+            "device" => "", "unauthorized" => " (디버깅 승인 필요)", "offline" => " (오프라인)", var other => $" ({other})"
+        }
         : IsEmulator ? $"{Name} · 에뮬레이터{(State == "running" ? " (실행 중)" : "")}"
         : $"{Name} · 기기 {Id}" + State switch
         {
@@ -55,10 +72,12 @@ public partial class MainWindow
             var chosen = (DevicePicker.SelectedItem as AndroidDevice)?.Id;
             if (devices.Count == 0)
                 devices.Add(new AndroidDevice(false, "", "(에뮬레이터와 기기가 없습니다)", ""));
+            // Always there: how a device that is not found by itself is paired and connected.
+            devices.Add(new AndroidDevice(false, AndroidDevice.Pairing, "무선 디버깅 기기 연결…", ""));
             DevicePicker.ItemsSource = devices;
             // The one chosen before; else a device that is connected, before an emulator.
-            DevicePicker.SelectedItem = devices.FirstOrDefault(device => device.Id == chosen && chosen is { Length: > 0 })
-                ?? devices.FirstOrDefault(device => !device.IsEmulator) ?? devices[0];
+            DevicePicker.SelectedItem = devices.FirstOrDefault(device => device.Id == chosen && chosen is { Length: > 0 } && !device.IsPairing)
+                ?? devices.FirstOrDefault(device => !device.IsEmulator && !device.IsPairing) ?? devices[0];
         }
         finally
         {
@@ -71,11 +90,15 @@ public partial class MainWindow
     // the Run target of the project. F5 has the program wait for a debugger and attaches the one
     // for the Mono runtime to it, which is what .NET 8 to 10 run on there; from .NET 11 on it is
     // CoreCLR, which that debugger cannot talk to, and the program is started without one.
-    private async Task RunOnAndroidAsync(string name, string projectPath, AndroidDevice device, bool debug)
+    // With install the program is only built and installed there ("Publish" of the project), not started.
+    // true when dotnet ended without an error.
+    private async Task<bool> RunOnAndroidAsync(string name, string projectPath, AndroidDevice device, bool debug, bool install = false)
     {
         if (projectOperation is not null || debugger is not null || !SaveAllEditors())
-            return;
+            return false;
         var attach = false;
+        var succeeded = false;
+        var target = install ? "Install" : "Run";
         string? framework = null;
         try
         {
@@ -89,7 +112,7 @@ public partial class MainWindow
         {
             Status.Text = framework is null ? $"{name} · 프로젝트에 Android 대상(net*-android)이 없습니다."
                 : $"{name} · Android SDK(adb)를 찾을 수 없습니다.";
-            return;
+            return false;
         }
         var adb = Path.Combine(sdk, "platform-tools", "adb.exe");
         var configuration = (ConfigurationPicker.SelectedItem as SolutionConfiguration)?.Name ?? "Debug";
@@ -105,7 +128,7 @@ public partial class MainWindow
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         timer.Tick += (_, _) => Drain();
         timer.Start();
-        lines.Enqueue($"------ {(debug ? "Debug" : "Run")}: {name} → {device.Display} · {DateTime.Now:HH:mm:ss} ------");
+        lines.Enqueue($"------ {(install ? "Publish" : debug ? "Debug" : "Run")}: {name} → {device.Display} · {DateTime.Now:HH:mm:ss} ------");
         // "net10.0-android": the version of .NET the program is built for.
         var mono = int.TryParse(Regex.Match(framework, @"^net(\d+)").Groups[1].Value, out var version) && version <= 10;
         if (debug && !mono)
@@ -160,12 +183,12 @@ public partial class MainWindow
             start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
             if (!ProjectBuild.UseMsBuildServer)
                 start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-            foreach (var word in new[] { "build", projectPath, "-t:Run", "-f", framework, "-c", configuration, $"-p:AdbTarget=-s {serial}" })
+            foreach (var word in new[] { "build", projectPath, $"-t:{target}", "-f", framework, "-c", configuration, $"-p:AdbTarget=-s {serial}" })
                 start.ArgumentList.Add(word);
             // The program then waits for a debugger on its port, which adb forwards from this computer.
             if (debug && mono)
                 start.ArgumentList.Add("-p:AndroidAttachDebugger=true");
-            lines.Enqueue($"> dotnet build \"{projectPath}\" -t:Run -f {framework} -c {configuration} \"-p:AdbTarget=-s {serial}\"" +
+            lines.Enqueue($"> dotnet build \"{projectPath}\" -t:{target} -f {framework} -c {configuration} \"-p:AdbTarget=-s {serial}\"" +
                           (debug && mono ? " -p:AndroidAttachDebugger=true" : ""));
             Status.Text = $"{name} · 빌드해서 {device.Name}에 설치하는 중…";
             var result = await Task.Run(async () =>
@@ -195,10 +218,13 @@ public partial class MainWindow
                         lines.Enqueue(line);
                 }
             }, token);
-            lines.Enqueue($"dotnet build -t:Run · 종료 코드 {result}");
+            lines.Enqueue($"dotnet build -t:{target} · 종료 코드 {result}");
             attach = debug && mono && result == 0;
+            succeeded = result == 0;
             if (!closing)
-                Status.Text = result == 0 ? $"{name} · {device.Name}에서 실행했습니다." : $"{name} · 기기에서 실행하지 못했습니다.";
+                Status.Text = install
+                    ? result == 0 ? $"{name} · {device.Name}에 배포했습니다." : $"{name} · 기기에 배포 실패 (종료 코드 {result})"
+                    : result == 0 ? $"{name} · {device.Name}에서 실행했습니다." : $"{name} · 기기에서 실행하지 못했습니다.";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -209,7 +235,7 @@ public partial class MainWindow
         {
             lines.Enqueue(error.Message);
             if (!closing)
-                Status.Text = $"{name} · 기기에서 실행하지 못했습니다.";
+                Status.Text = install ? $"{name} · 기기에 배포 실패: {error.Message}" : $"{name} · 기기에서 실행하지 못했습니다.";
         }
         finally
         {
@@ -228,6 +254,7 @@ public partial class MainWindow
         }
         if (attach && !closing)
             StartAndroidDebug(name, Path.GetDirectoryName(projectPath)!);
+        return succeeded;
 
         void Drain()
         {
@@ -309,9 +336,26 @@ public partial class MainWindow
         var devices = new List<AndroidDevice>();
         var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var connected = new List<AndroidDevice>();
+        var pairing = new List<AndroidDevice>();
         if (AndroidSdkDirectory() is { } sdk)
         {
             var adb = Path.Combine(sdk, "platform-tools", "adb.exe");
+            // Wireless debugging: the devices of the network tell of themselves by mDNS. Those paired
+            // with this computer before are connected, when adb has not done so by itself; those that
+            // show a pairing code now are listed to be paired.
+            var listed = RunTool(adb, "devices");
+            foreach (var line in RunTool(adb, "mdns", "services"))
+            {
+                var words = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length < 3 || !words[2].Contains(':'))
+                    continue;
+                var kind = words[1].TrimEnd('.');
+                if (kind == "_adb-tls-pairing._tcp")
+                    pairing.Add(new AndroidDevice(false, AndroidDevice.Pairing + words[2], $"{words[2]} · 무선 디버깅 페어링…", ""));
+                else if (kind is "_adb-tls-connect._tcp" or "_adb._tcp" &&
+                         !listed.Any(device => device.StartsWith(words[0], StringComparison.Ordinal) || device.StartsWith(words[2], StringComparison.Ordinal)))
+                    ConnectWireless(adb, words[2]);
+            }
             // "serial  device product:… model:Pixel_7 device:…"; the first line is a heading.
             foreach (var line in RunTool(adb, "devices", "-l").Skip(1))
             {
@@ -359,6 +403,7 @@ public partial class MainWindow
         }
         // The devices in the hand first.
         devices.InsertRange(0, connected);
+        devices.AddRange(pairing);
         return devices;
     }
 
@@ -390,5 +435,91 @@ public partial class MainWindow
         {
             return [];
         }
+    }
+
+    // The addresses that did not answer, and when: one that is gone is not tried at every look.
+    private static readonly Dictionary<string, DateTime> WirelessFailures = new(StringComparer.OrdinalIgnoreCase);
+
+    // "adb connect address:port": what adb answered when it did not connect, else null.
+    private static string? ConnectWireless(string adb, string address, bool again = false)
+    {
+        lock (WirelessFailures)
+        {
+            if (!again && WirelessFailures.TryGetValue(address, out var failed) && DateTime.UtcNow - failed < TimeSpan.FromSeconds(30))
+                return "";
+        }
+        var answer = string.Join(" ", RunTool(adb, "connect", address));
+        var done = answer.Contains("connected to", StringComparison.OrdinalIgnoreCase);
+        lock (WirelessFailures)
+        {
+            if (done)
+                WirelessFailures.Remove(address);
+            else
+                WirelessFailures[address] = DateTime.UtcNow;
+        }
+        return done ? null : answer.Length > 0 ? answer : "adb가 응답하지 않았습니다.";
+    }
+
+    // "무선 디버깅 기기 연결…" or a device that waits to be paired was chosen in the list: the
+    // pairing code is asked for, the device paired and connected, and the list read again.
+    private void DeviceChosen(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (refreshingDevices || DevicePicker.SelectedItem is not AndroidDevice { IsPairing: true } chosen)
+            return;
+        var before = e.RemovedItems.OfType<AndroidDevice>().FirstOrDefault(device => !device.IsPairing);
+        // After the list has closed, as a dialog cannot open from inside the change of selection.
+        Dispatcher.BeginInvoke(async () =>
+        {
+            var known = (DevicePicker.ItemsSource as IEnumerable<AndroidDevice>)?.Select(device => device.Id).ToHashSet() ?? [];
+            refreshingDevices = true;
+            DevicePicker.SelectedItem = before;
+            refreshingDevices = false;
+            if (AndroidSdkDirectory() is not { } sdk)
+            {
+                Status.Text = "Android SDK(adb)를 찾을 수 없습니다.";
+                return;
+            }
+            if (ThemedQuestion.AskWirelessDevice(this, chosen.Id[AndroidDevice.Pairing.Length..]) is not { } asked)
+                return;
+            var adb = Path.Combine(sdk, "platform-tools", "adb.exe");
+            Status.Text = "무선 디버깅 기기에 연결하는 중…";
+            var problem = await Task.Run(() =>
+            {
+                if (asked.Code.Length > 0)
+                {
+                    var paired = string.Join(" ", RunTool(adb, "pair", asked.PairAddress, asked.Code));
+                    if (!paired.Contains("Successfully paired", StringComparison.OrdinalIgnoreCase))
+                        return $"페어링 실패: {(paired.Length > 0 ? paired : "adb가 응답하지 않았습니다.")}";
+                }
+                if (asked.ConnectAddress.Length > 0 && ConnectWireless(adb, asked.ConnectAddress, again: true) is { } failed)
+                    return $"연결 실패 ({asked.ConnectAddress}): {failed}";
+                return null;
+            });
+            if (closing)
+                return;
+            // A device paired just now takes a moment to tell of itself.
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                await RefreshDevicesAsync();
+                if (closing)
+                    return;
+                var added = (DevicePicker.ItemsSource as IEnumerable<AndroidDevice>)?
+                    .FirstOrDefault(device => !device.IsEmulator && !device.IsPairing && device.Id.Length > 0 && !known.Contains(device.Id));
+                if (added is not null)
+                {
+                    refreshingDevices = true;
+                    DevicePicker.SelectedItem = added;
+                    refreshingDevices = false;
+                    Status.Text = $"무선 디버깅 기기 연결됨 · {added.Display}";
+                    return;
+                }
+                if (problem is not null)
+                    break;
+                await Task.Delay(1500);
+            }
+            Status.Text = problem is not null ? $"무선 디버깅 {problem}"
+                : asked.ConnectAddress.Length == 0 ? "페어링했지만 기기를 찾지 못했습니다. 기기의 \"무선 디버깅\" 화면에 나온 IP 주소 및 포트를 \"연결 주소\"에 넣어 다시 시도하세요."
+                : "무선 디버깅 기기 연결됨 (새로 나타난 기기는 없습니다).";
+        });
     }
 }

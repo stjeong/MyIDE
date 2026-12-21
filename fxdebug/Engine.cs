@@ -185,7 +185,18 @@ namespace FxDebug
             // The runtime the program was built for: v4.0.30319, or v2.0.50727 for .NET 2.0 to 3.5.
             var version = new StringBuilder(64);
             var length = (uint)version.Capacity;
-            host.GetVersionFromFile(program, version, ref length);
+            try
+            {
+                host.GetVersionFromFile(program, version, ref length);
+            }
+            catch (Exception error) when (error is BadImageFormatException || error is COMException || error is ArgumentException)
+            {
+                // A native program that loads the runtime itself, as iisexpress.exe or w3wp.exe: its
+                // file names no runtime, so it is taken to load the one of .NET Framework 4.
+                version.Clear();
+            }
+            if (version.Length == 0)
+                version.Append("v4.0.30319");
             var runtimeId = typeof(ICLRRuntimeInfo).GUID;
             var runtime = (ICLRRuntimeInfo)host.GetRuntime(version.ToString(), ref runtimeId);
             var debugClass = new Guid("DF8395B5-A4BA-450B-A77C-A9A47762C520");

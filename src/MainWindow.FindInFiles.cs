@@ -18,12 +18,140 @@ internal sealed record FindResult(string Path, string Group, int Offset, int Len
 public partial class MainWindow
 {
     private const int MaximumFindResults = 5000;
+
+    // The files of the results that are folded away, by the name of their group; the containers of
+    // the list are used again for other groups, so the state is kept here and not in them.
+    private HashSet<string> foldedFindGroups = new(StringComparer.Ordinal);
+    private object? foldedFindSource;
+
+    // The three "찾기 결과" panes are one list that shows the results of one of them at a time. What the
+    // others hold waits here, and a search that fills one of them goes on while it is not shown.
+    private sealed class FindPane
+    {
+        public object? Source;
+        public object? Selected;
+        public string Summary = "";
+        public HashSet<string> Folded = new(StringComparer.Ordinal);
+        public object? FoldedSource;
+        public CancellationTokenSource? Run;
+    }
+
+    private readonly FindPane[] findPanes = [new(), new(), new()];
+    private int shownFindPane;
+
+    private RadioButton FindTab(int pane) => pane switch { 1 => FindResultsTab2, 2 => FindResultsTab3, _ => FindResultsTab };
+
+    private bool FindTabChecked =>
+        FindResultsTab.IsChecked == true || FindResultsTab2.IsChecked == true || FindResultsTab3.IsChecked == true;
+
+    private object? FindSourceOf(int pane) => pane == shownFindPane ? FindResults.ItemsSource : findPanes[pane].Source;
+
+    private void SetFindSummary(int pane, string text)
+    {
+        if (pane == shownFindPane)
+            FindResultsSummary.Text = text;
+        else
+            findPanes[pane].Summary = text;
+    }
+
+    // Puts the results of the pane into the list, and keeps those that were in it for their own pane.
+    private void ShowFindPane(int pane)
+    {
+        if (pane == shownFindPane)
+            return;
+        var old = findPanes[shownFindPane];
+        old.Source = FindResults.ItemsSource;
+        old.Selected = FindResults.SelectedItem;
+        old.Summary = FindResultsSummary.Text;
+        old.Folded = foldedFindGroups;
+        old.FoldedSource = foldedFindSource;
+
+        var shown = findPanes[pane];
+        shownFindPane = pane;
+        foldedFindGroups = shown.Folded;
+        foldedFindSource = shown.FoldedSource;
+        // Selecting a result opens it: not for what was selected before.
+        openingFindResult = true;
+        try
+        {
+            FindResults.ItemsSource = (System.Collections.IEnumerable?)shown.Source;
+            FindResults.SelectedItem = shown.Selected;
+        }
+        finally
+        {
+            openingFindResult = false;
+        }
+        FindResultsSummary.Text = shown.Summary;
+        if (shown.Selected is not null)
+            FindResults.ScrollIntoView(shown.Selected);
+        shown.Source = shown.Selected = null;
+    }
+
+    private HashSet<string> FoldedFindGroups()
+    {
+        // Other results: nothing of them is folded yet.
+        if (!ReferenceEquals(foldedFindSource, FindResults.ItemsSource))
+        {
+            foldedFindSource = FindResults.ItemsSource;
+            foldedFindGroups.Clear();
+        }
+        return foldedFindGroups;
+    }
+
+    private void ToggleFindGroup(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Primitives.ToggleButton { DataContext: CollectionViewGroup { Name: { } name } } fold)
+            return;
+        if (fold.IsChecked == true)
+            FoldedFindGroups().Remove(name.ToString()!);
+        else
+            FoldedFindGroups().Add(name.ToString()!);
+    }
+
+    // A click on the name of the file folds as the arrow does.
+    private void ToggleFindGroupByHeader(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source && FindAncestor<System.Windows.Controls.Primitives.ToggleButton>(source) is not null)
+            return;
+        if (sender is DockPanel { Children.Count: > 0 } header && header.Children[0] is System.Windows.Controls.Primitives.ToggleButton fold)
+        {
+            fold.IsChecked = fold.IsChecked != true;
+            ToggleFindGroup(fold, e);
+            e.Handled = true;
+        }
+    }
+
+    private void ShowFindGroupFold(object sender, RoutedEventArgs e) => ShowFindGroupFold(sender);
+
+    private void ShowFindGroupFold(object sender, DependencyPropertyChangedEventArgs e) => ShowFindGroupFold(sender);
+
+    private void ShowFindGroupFold(object sender)
+    {
+        if (sender is System.Windows.Controls.Primitives.ToggleButton { DataContext: CollectionViewGroup { Name: { } name } } fold)
+            fold.IsChecked = !FoldedFindGroups().Contains(name.ToString()!);
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? element) where T : DependencyObject
+    {
+        for (; element is not null; element = element is System.Windows.Media.Visual ? System.Windows.Media.VisualTreeHelper.GetParent(element)
+                 : LogicalTreeHelper.GetParent(element))
+        {
+            if (element is T found)
+                return found;
+        }
+        return null;
+    }
     private FindReplaceWindow? findWindow;
     private bool openingFindResult;
 
     private void ShowFindInFiles()
     {
-        findWindow ??= new FindReplaceWindow(findSettings, RunFindActionAsync) { Owner = this };
+        if (findWindow is null)
+        {
+            findSettings.History = [.. settings.FindHistory ?? []];
+            findSettings.HistoryChanged += SaveFindHistory;
+            findWindow = new FindReplaceWindow(findSettings, RunFindActionAsync) { Owner = this };
+        }
         string? suggestion = null;
         if (Keyboard.FocusedElement is DependencyObject focused &&
             AllTabs().Select(tab => tab.Tag).OfType<EditorTab>()
@@ -42,6 +170,7 @@ public partial class MainWindow
         FindAction.Previous => FindInFilesAsync(forward: false, skipFile: false),
         FindAction.Skip => FindInFilesAsync(forward: true, skipFile: true),
         FindAction.All => FindAllAsync(),
+        FindAction.AllThenClose => FindAllAsync(close: true),
         FindAction.Replace => ReplaceInFilesAsync(),
         _ => ReplaceAllAsync(confirm: true)
     };
@@ -209,60 +338,114 @@ public partial class MainWindow
         return opened;
     }
 
-    private async Task FindAllAsync()
+
+    // Find All does not wait for the search: the list of results is shown at once and filled as the
+    // files are read, so that what is found first can be looked at while the rest is searched.
+    // close: the Find window goes away once the search has started (Enter in it).
+    private Task FindAllAsync(bool close = false)
     {
         if (PrepareFind() is not var (pattern, files) || findWindow is not { } window)
-            return;
+            return Task.CompletedTask;
 
+        // A search still running in the pane is given up for this one; those of the other panes go on.
+        var pane = window.ResultPane;
+        findPanes[pane].Run?.Cancel();
+        var run = findPanes[pane].Run = new CancellationTokenSource();
+        var token = run.Token;
         var open = OpenTexts();
         var root = WorkspacePath is { } solution ? Path.GetDirectoryName(solution) : null;
-        ReportFind("찾는 중…");
-        var (results, searched) = await Task.Run(() =>
-        {
-            var list = new List<FindResult>();
-            var count = 0;
-            foreach (var path in files)
-            {
-                if ((open.GetValueOrDefault(path) ?? ReadText(path)) is not { } text)
-                    continue;
-                count++;
-                var group = root is null ? path : Path.GetRelativePath(root, path);
-                // Matches come in order, so the line number is counted on from the previous one.
-                int line = 1, counted = 0;
-                foreach (var match in MatchesIn(pattern, text))
-                {
-                    if (list.Count >= MaximumFindResults)
-                        return (list, count);
-                    line += text.AsSpan(counted, match.Index - counted).Count('\n');
-                    counted = match.Index;
-                    list.Add(Describe(path, group, text, match, line));
-                }
-            }
-            return (list, count);
-        });
-        if (closing)
-            return;
-
+        var term = findSettings.Text;
         var options = string.Join(", ", new[]
         {
             findSettings.MatchCase ? "Match case" : null, findSettings.WholeWord ? "Whole word" : null,
             findSettings.UseRegex ? "Regular expressions" : null, window.ScopeName,
             window.Scope == FindLookIn.CurrentDocument || window.FileTypeFilter.Length == 0 ? null : $"\"{window.FileTypeFilter}\""
         }.OfType<string>());
-        var lines = results.Select(result => (result.Path, result.Line)).Distinct().Count();
-        var matchingFiles = results.Select(result => result.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-        FindResultsSummary.Text = $"Find all \"{findSettings.Text}\", {options}  ·  Matching lines: {lines}  " +
-            $"Matching files: {matchingFiles}  Total files searched: {searched}" +
-            (results.Count >= MaximumFindResults ? $"  ·  처음 {MaximumFindResults}개만 표시합니다." : "");
+
+        var results = new System.Collections.ObjectModel.ObservableCollection<FindResult>();
         var view = new ListCollectionView(results);
         view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(FindResult.Group)));
+        ShowFindPane(pane);
         openingFindResult = true;
         FindResults.ItemsSource = view;
         FindResults.SelectedItem = null;
         openingFindResult = false;
         ShowBottomPane(findResults: true);
-        ReportFind(results.Count == 0 ? $"\"{findSettings.Text}\"을(를) 찾지 못했습니다."
-            : $"{matchingFiles}개 파일에서 {results.Count}개를 찾았습니다.");
+        ReportFind("찾는 중…");
+        if (close)
+            window.Close();
+        _ = SearchAsync();
+        return Task.CompletedTask;
+
+        async Task SearchAsync()
+        {
+            var found = new System.Collections.Concurrent.ConcurrentQueue<FindResult>();
+            int searched = 0, total = 0;
+            var matchingLines = new HashSet<(string, int)>();
+            var matchingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+            timer.Tick += (_, _) => Drain(done: false);
+            timer.Start();
+            try
+            {
+                await Task.Run(() =>
+                {
+                    foreach (var path in files)
+                    {
+                        if (token.IsCancellationRequested)
+                            return;
+                        if ((open.GetValueOrDefault(path) ?? ReadText(path)) is not { } text)
+                            continue;
+                        Interlocked.Increment(ref searched);
+                        var group = root is null ? path : Path.GetRelativePath(root, path);
+                        // Matches come in order, so the line number is counted on from the previous one.
+                        int line = 1, counted = 0;
+                        foreach (var match in MatchesIn(pattern, text))
+                        {
+                            if (total >= MaximumFindResults || token.IsCancellationRequested)
+                                return;
+                            line += text.AsSpan(counted, match.Index - counted).Count('\n');
+                            counted = match.Index;
+                            found.Enqueue(Describe(path, group, text, match, line));
+                            total++;
+                        }
+                    }
+                });
+            }
+            finally
+            {
+                timer.Stop();
+            }
+            if (closing)
+                return;
+            Drain(done: true);
+
+            void Drain(bool done)
+            {
+                // Other results took the list (another search, Find references): this one ends unseen.
+                if (closing || !ReferenceEquals(FindSourceOf(pane), view))
+                {
+                    run.Cancel();
+                    timer.Stop();
+                    return;
+                }
+                while (found.TryDequeue(out var result))
+                {
+                    results.Add(result);
+                    matchingLines.Add((result.Path, result.Line));
+                    matchingFiles.Add(result.Path);
+                }
+                var cancelled = token.IsCancellationRequested;
+                SetFindSummary(pane, $"Find all \"{term}\", {options}  ·  Matching lines: {matchingLines.Count}  " +
+                    $"Matching files: {matchingFiles.Count}  " +
+                    (done ? $"Total files searched: {Volatile.Read(ref searched)}" : $"찾는 중… ({Volatile.Read(ref searched)}/{files.Count} 파일)") +
+                    (done && results.Count >= MaximumFindResults ? $"  ·  처음 {MaximumFindResults}개만 표시합니다." : "") +
+                    (done && cancelled ? "  ·  중단됨" : ""));
+                if (done && !cancelled)
+                    ReportFind(results.Count == 0 ? $"\"{term}\"을(를) 찾지 못했습니다."
+                        : $"{matchingFiles.Count}개 파일에서 {results.Count}개를 찾았습니다.");
+            }
+        }
     }
 
     private static FindResult Describe(string path, string group, string text, Match match, int line) =>
@@ -436,12 +619,27 @@ public partial class MainWindow
         }
     }
 
+    private void SaveFindHistory()
+    {
+        settings = settings with { FindHistory = [.. findSettings.History] };
+        try
+        {
+            settings.Save(settingsPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Could not save the find history: {0}", error.Message);
+        }
+    }
+
     private void SwitchBottomTab(object sender, RoutedEventArgs e)
     {
         if (FindResultsPane is null)
             return;
 
-        var results = FindResultsTab.IsChecked == true;
+        var results = FindTabChecked;
+        if (results)
+            ShowFindPane(FindResultsTab3.IsChecked == true ? 2 : FindResultsTab2.IsChecked == true ? 1 : 0);
         var debug = DebugTab.IsChecked == true;
         var errors = ErrorListTab.IsChecked == true;
         var breakpoints = BreakpointsTab.IsChecked == true;
@@ -457,7 +655,7 @@ public partial class MainWindow
     // Clear of the bottom pane: empties the output of the tab that is shown.
     private void ClearBottomPane(object sender, RoutedEventArgs e)
     {
-        if (FindResultsTab.IsChecked == true)
+        if (FindTabChecked)
         {
             FindResults.ItemsSource = null;
             FindResultsSummary.Text = "";

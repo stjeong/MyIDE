@@ -12,6 +12,7 @@ public partial class OpenFolderWindow : Window
         InitializeComponent();
         TypePicker.Items.Add(new ComboBoxItem { Content = "파이썬", Tag = FolderProjectType.Python });
         TypePicker.Items.Add(new ComboBoxItem { Content = "Go", Tag = FolderProjectType.Go });
+        TypePicker.Items.Add(new ComboBoxItem { Content = "Git 저장소", Tag = FolderProjectType.Git });
         TypePicker.SelectedIndex = 0;
         DpiChanged += (_, _) => InvalidateMeasure();
         Loaded += (_, _) => FolderPath.Focus();
