@@ -328,6 +328,30 @@ public partial class MainWindow
         }
     }
 
+    // The "Sync" button beside the refresh: pulls what the remote has, then pushes the commits of
+    // this side. Nothing is committed: the changes of the work tree stay as they are.
+    private async void SyncGitRepository(object sender, RoutedEventArgs e)
+    {
+        if (gitBusy)
+            return;
+        if (gitChanges is not { } changes)
+        {
+            Status.Text = "Git 저장소가 아닙니다.";
+            return;
+        }
+        var (succeeded, _) = await RunGitAsync("Sync", "동기화하는 중…",
+            () => GitStatus.PushAsync(changes.Root, pullFirst: true, CancellationToken.None));
+        if (closing)
+            return;
+        // The pull may have moved HEAD: the diffs compare with the new one.
+        RefreshDiffBases();
+        await RefreshRepositoryViewsAsync(changes.Root);
+        if (closing)
+            return;
+        if (succeeded)
+            Status.Text = $"Sync 완료 · {changes.Branch}";
+    }
+
     // The button commits only; the menu items carry "Push" or "Sync" as the step to run afterwards.
     private async void CommitChanges(object sender, RoutedEventArgs e)
     {
@@ -355,6 +379,9 @@ public partial class MainWindow
             return;
         RefreshDiffBases();
         var committed = output.Split('\n')[0].Trim();
+        await RefreshRepositoryViewsAsync(changes.Root);
+        if (closing)
+            return;
         Status.Text = committed;
         if (followUp == "")
             return;
@@ -365,8 +392,25 @@ public partial class MainWindow
             () => GitStatus.PushAsync(changes.Root, sync, token));
         if (!closing && sync)
             RefreshDiffBases();
+        // A sync may have brought commits of others.
+        if (!closing && sync)
+            await RefreshRepositoryViewsAsync(changes.Root);
         if (!closing)
             Status.Text = $"{committed} · {followUp} {(succeeded ? "완료" : "실패")}";
+    }
+
+    // The "Git Repository" tabs of the repository, if any are open, read their commits again.
+    private async Task RefreshRepositoryViewsAsync(string root)
+    {
+        var views = AllTabs().Where(tab => tab.Tag is ToolTab { Kind: "Git Repository" } tool &&
+                StringComparer.OrdinalIgnoreCase.Equals(tool.Path, root))
+            .Select(tab => tab.Content).OfType<HistoryView>().ToArray();
+        foreach (var view in views)
+        {
+            if (closing)
+                return;
+            await view.ReloadAsync();
+        }
     }
 
     // After a commit: closes the Diff tabs of the files that are not among the changes any more,
@@ -668,9 +712,29 @@ public partial class MainWindow
                 Reload = () => ReadRepositoryCommitsAsync(root),
                 Squash = selected => SquashCommitsAsync(root, selected),
                 Push = commit => PushCommitsAsync(root, commit),
+                NewTag = commit => NewTagAsync(root, commit),
                 Chosen = commit => ShowCommitDetails(root, commit),
                 SelectionCounted = (selected, all) => Status.Text = $"커밋 {selected}개 선택 · 전체 {all}개"
             });
+    }
+
+    // "Add Ignored File to Source Control..." of a file a .gitignore leaves out: git add -f, once
+    // the user says so. The file is staged, and followed from then on.
+    private async void AddIgnoredFileToGit(object sender, RoutedEventArgs e)
+    {
+        if (gitBusy || ((MenuItem)sender).Tag is not ExplorerNode { PathHint: { } path } node)
+            return;
+        if (ThemedQuestion.Ask(this, "Add Ignored File to Source Control",
+                $"\"{node.Name}\"은(는) .gitignore 때문에 소스 제어에서 제외되어 있습니다. 그래도 추가할까요?",
+                $"git add -f 로 스테이징합니다. .gitignore는 바꾸지 않습니다.\n{path}") != true)
+            return;
+        var (succeeded, _) = await RunGitAsync("Git add", "소스 제어에 추가하는 중…",
+            () => GitStatus.AddIgnoredAsync(path, CancellationToken.None));
+        if (succeeded && !closing)
+        {
+            Status.Text = $"{node.Name} · 소스 제어에 추가했습니다 (staged).";
+            RefreshGitStatus();
+        }
     }
 
     // "Initialize a local Git repository" of the solution: git init in its directory.
@@ -734,6 +798,91 @@ public partial class MainWindow
         var (succeeded, _) = await RunGitAsync("Squash commits", "커밋을 합치는 중…",
             () => GitStatus.SquashAsync(root, ids, message, CancellationToken.None));
         return succeeded;
+    }
+
+    // "New Tag..." of a commit in "Git Repository": a tag of this repository, pushed to the remote
+    // when the user ticks that. A push that fails leaves the tag in place.
+    private async Task<bool> NewTagAsync(string root, GitCommit commit)
+    {
+        if (gitBusy || AskNewTag(commit) is not var (name, message, push))
+            return false;
+        var (succeeded, _) = await RunGitAsync("New Tag", "태그를 만드는 중…",
+            () => GitStatus.TagAsync(root, name, commit.Id, message, CancellationToken.None));
+        if (!succeeded || closing)
+            return false;
+        Status.Text = $"태그 {name} · {commit.Id}에 만들었습니다 (로컬).";
+        if (!push)
+            return true;
+        var (pushed, _) = await RunGitAsync("Push Tag", $"태그 {name}을(를) 푸시하는 중…",
+            () => GitStatus.PushTagAsync(root, name, CancellationToken.None));
+        if (!closing)
+            Status.Text = pushed ? $"태그 {name} · {commit.Id}에 만들고 원격에 푸시했습니다."
+                : $"태그 {name} · 로컬에 만들었지만 푸시는 실패했습니다.";
+        return true;
+    }
+
+    // Asks for the name of the tag and a message for it, which may be empty; null when the user cancels.
+    private (string Name, string Message, bool Push)? AskNewTag(GitCommit commit)
+    {
+        var name = new TextBox { Padding = new Thickness(4) };
+        System.Windows.Automation.AutomationProperties.SetName(name, "태그 이름");
+        var message = new TextBox
+        {
+            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 80, Padding = new Thickness(4),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        System.Windows.Automation.AutomationProperties.SetName(message, "태그 메시지");
+        var note = new TextBlock
+        {
+            Text = $"{commit.Id} · {commit.Message}", TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 0, 12)
+        };
+        var push = new CheckBox { Content = "원격에 push", Margin = new Thickness(0, 12, 0, 0) };
+        push.SetResourceReference(ForegroundProperty, "BrushEDF0F6");
+        var problem = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), MinHeight = 18 };
+        problem.SetResourceReference(TextBlock.ForegroundProperty, "BrushF0606A");
+        var accept = new Button { Content = "만들기", IsDefault = true, IsEnabled = false, MinWidth = 72, Padding = new Thickness(8, 4, 8, 4) };
+        var cancel = new Button
+        {
+            Content = "취소", IsCancel = true, MinWidth = 72, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(8, 0, 0, 0)
+        };
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 10, 0, 0), Children = { accept, cancel }
+        };
+        var dialog = new Window
+        {
+            Owner = this, Title = "New Tag", Width = 480, SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false, UseLayoutRounding = true, FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 13,
+            Content = new StackPanel
+            {
+                Margin = new Thickness(20),
+                Children =
+                {
+                    note, new TextBlock { Text = "태그 이름", Margin = new Thickness(0, 0, 0, 6) }, name,
+                    new TextBlock { Text = "메시지 (선택: 입력하면 annotated 태그)", Margin = new Thickness(0, 12, 0, 6) }, message,
+                    push, problem, buttons
+                }
+            }
+        };
+        dialog.SetResourceReference(BackgroundProperty, "Brush202633");
+        dialog.SetResourceReference(ForegroundProperty, "BrushEDF0F6");
+        dialog.DpiChanged += (_, _) => dialog.InvalidateMeasure();
+        dialog.Loaded += (_, _) => name.Focus();
+        name.TextChanged += (_, _) =>
+        {
+            var text = name.Text.Trim();
+            // What git refuses in the name of a reference.
+            var bad = text.Length > 0 && (text.StartsWith('-') || text.StartsWith('/') || text.EndsWith('/') || text.EndsWith('.') ||
+                text.EndsWith(".lock", StringComparison.Ordinal) || text.Contains("..") || text.Contains("//") || text.Contains("@{") ||
+                text.Any(character => char.IsWhiteSpace(character) || char.IsControl(character) || "~^:?*[\\".Contains(character)));
+            var taken = !bad && commit.Tags.Contains(text);
+            problem.Text = bad ? "태그 이름으로 쓸 수 없는 문자가 있습니다." : taken ? "이 커밋에 같은 이름의 태그가 이미 있습니다." : "";
+            accept.IsEnabled = text.Length > 0 && !bad && !taken;
+        };
+        accept.Click += (_, _) => dialog.DialogResult = true;
+        return dialog.ShowDialog() == true ? (name.Text.Trim(), message.Text.Trim(), push.IsChecked == true) : null;
     }
 
     // Asks for the message of the commit that replaces the given ones; null when the user cancels.

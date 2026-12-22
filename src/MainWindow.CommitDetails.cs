@@ -166,6 +166,18 @@ public partial class MainWindow
         ShowLowerPane();
     }
 
+    // A "Git Repository" tab is being closed: "Git Commit", which shows a commit chosen there, gives
+    // way to "Git Changes", or is closed when there is no "Git Changes" tab to go to.
+    private void RepositoryTabClosed(TabItem tab)
+    {
+        if (closing || tab.Tag is not ToolTab { Kind: "Git Repository" } || CommitTab.Visibility != Visibility.Visible)
+            return;
+        if (GitTab.Visibility != Visibility.Visible)
+            CloseCommitPane(tab, new RoutedEventArgs());
+        else if (CommitTab.IsChecked == true)
+            GitTab.IsChecked = true;
+    }
+
     private void OpenCommitFile(object sender, MouseButtonEventArgs e)
     {
         if (CommitFiles.SelectedItem is TreeViewItem { Tag: CommitFileItem item })

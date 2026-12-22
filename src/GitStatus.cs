@@ -5,7 +5,8 @@ using System.Text;
 
 namespace MyIDE;
 
-public enum GitFileState { None, Unchanged, Changed }
+// Ignored: in a work tree, but left out of source control by a .gitignore.
+public enum GitFileState { None, Unchanged, Changed, Ignored }
 
 internal sealed record GitChange(string FullPath, string RelativePath, string? OriginalPath, bool Staged,
     string Code, bool Untracked)
@@ -62,12 +63,14 @@ internal static class GitStatus
                 : Tracked.Contains(relativePath) ? GitFileState.Unchanged : GitFileState.None;
     }
 
-    // Files outside any work tree, ignored files, and everything when git is unavailable report None.
+    // Files outside any work tree, and everything when git is unavailable, report None.
     public static async Task<GitFileState[]> ReadAsync(IReadOnlyList<string> paths, CancellationToken token)
     {
         var roots = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var repositories = new Dictionary<string, Repository?>(StringComparer.OrdinalIgnoreCase);
         var states = new GitFileState[paths.Count];
+        // What git neither follows nor lists as new, by repository: asked about below.
+        var unknown = new Dictionary<string, List<(int Index, string Relative)>>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < paths.Count; index++)
         {
             try
@@ -78,14 +81,59 @@ internal static class GitStatus
 
                 if (!repositories.TryGetValue(root, out var repository))
                     repositories[root] = repository = await ReadRepositoryAsync(root, token);
-                if (repository is not null)
-                    states[index] = repository.StateOf(Path.GetRelativePath(root, path).Replace('\\', '/'));
+                if (repository is null)
+                    continue;
+                var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+                states[index] = repository.StateOf(relative);
+                if (states[index] == GitFileState.None)
+                {
+                    if (!unknown.TryGetValue(root, out var list))
+                        unknown[root] = list = [];
+                    list.Add((index, relative));
+                }
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
             {
             }
         }
+        foreach (var (root, list) in unknown)
+        {
+            // It answers with the paths a .gitignore leaves out, and ends with 1 when there is none.
+            if (await RunAsync(root, string.Join('\0', list.Select(item => item.Relative)) + "\0", token,
+                    "check-ignore", "-z", "--stdin") is not { ExitCode: 0 } result)
+                continue;
+            var ignored = new HashSet<string>(result.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (var (index, relative) in list)
+            {
+                if (ignored.Contains(relative))
+                    states[index] = GitFileState.Ignored;
+            }
+        }
         return states;
+    }
+
+    // A tag on the commit: with a message an annotated one, without a lightweight one.
+    public static async Task<(bool Succeeded, string Message)> TagAsync(string root, string name, string commit, string message,
+        CancellationToken token) =>
+        Describe(await RunAsync(root, null, token, message.Length > 0
+            ? ["tag", "-a", "-m", message, "--", name, commit] : ["tag", "--", name, commit]));
+
+    // Pushes one tag to the remote a push of the branch goes to.
+    public static async Task<(bool Succeeded, string Message)> PushTagAsync(string root, string name, CancellationToken token)
+    {
+        if (await ReadPushTargetAsync(root, token) is not { Remote.Length: > 0 } target)
+            return (false, "푸시할 원격 저장소가 없습니다.");
+        return Describe(await RunAsync(root, null, token, "push", target.Remote, $"refs/tags/{name}"));
+    }
+
+    // "git add -f" of one file: it is followed from now on although a .gitignore leaves it out.
+    public static async Task<(bool Succeeded, string Message)> AddIgnoredAsync(string path, CancellationToken token)
+    {
+        path = Path.GetFullPath(path);
+        if (FindRoot(Path.GetDirectoryName(path), []) is not { } root)
+            return (false, "Git 저장소 안의 파일이 아닙니다.");
+        return Describe(await RunAsync(root, null, token, "add", "-f", "--", Path.GetRelativePath(root, path).Replace('\\', '/')));
     }
 
     // Whether the directory is in a working tree already.
@@ -581,8 +629,10 @@ internal static class GitStatus
             start.StandardInputEncoding = new UTF8Encoding(false);
         // Background refreshes must not take the index lock away from the user's own git commands.
         start.ArgumentList.Add("--no-optional-locks");
-        // File names such as [x].cs must not be read as glob patterns.
-        start.ArgumentList.Add("--literal-pathspecs");
+        // File names such as [x].cs must not be read as glob patterns. check-ignore takes its paths
+        // as they are, and refuses the option.
+        if (arguments is not ["check-ignore", ..])
+            start.ArgumentList.Add("--literal-pathspecs");
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 

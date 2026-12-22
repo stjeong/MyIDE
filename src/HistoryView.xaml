@@ -9,6 +9,7 @@
             <ContextMenu>
                 <MenuItem x:Name="PushItem" Header="Push All up to Here..." Click="PushSelected"/>
                 <MenuItem x:Name="SquashItem" Header="Squash commits" Click="SquashSelected"/>
+                <MenuItem x:Name="TagItem" Header="New Tag..." Click="TagSelected"/>
             </ContextMenu>
         </ListView.ContextMenu>
         <ListView.Resources>

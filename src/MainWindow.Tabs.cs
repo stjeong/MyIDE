@@ -159,6 +159,7 @@ public partial class MainWindow
                 return;
             }
             floatingTabs.Remove(tab);
+            RepositoryTabClosed(tab);
             (tab.Tag as EditorTab)?.CSharp?.Dispose();
             CommandManager.InvalidateRequerySuggested();
         };

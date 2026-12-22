@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>MyIDE.ico</ApplicationIcon>
-    <Version>0.1.317</Version>
+    <Version>0.1.328</Version>
     <RollForward>Major</RollForward>
   </PropertyGroup>
   <ItemGroup>

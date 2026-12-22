@@ -15,9 +15,12 @@ internal sealed class ReferencesPopup : Window
     private readonly Button dock;
     private readonly string name;
     private bool docked, leaving;
+    // "_test 파일 제외" as it was left, for the next popup of this run of the program.
+    private static bool testsExcluded;
 
+    // testFilter: of a Go project, where a box at the bottom takes the *_test.go files out of the list.
     public ReferencesPopup(Window owner, string name, IReadOnlyList<FindResult> results, FontFamily codeFont,
-        Func<FindResult, Task> open)
+        Func<FindResult, Task> open, bool testFilter = false)
     {
         this.name = name;
         Owner = owner;
@@ -39,6 +42,7 @@ internal sealed class ReferencesPopup : Window
         DpiChanged += (_, _) => InvalidateMeasure();
 
         var list = new StackPanel { Margin = new Thickness(6, 4, 6, 4) };
+        var tests = new List<UIElement>();
         foreach (var file in results.GroupBy(result => result.Path, StringComparer.OrdinalIgnoreCase))
         {
             var rows = new StackPanel();
@@ -72,8 +76,10 @@ internal sealed class ReferencesPopup : Window
                 row.MouseLeftButtonUp += async (_, _) => await open(result);
                 rows.Children.Add(row);
             }
-            list.Children.Add(header);
-            list.Children.Add(rows);
+            var whole = new StackPanel { Children = { header, rows } };
+            if (testFilter && file.Key.EndsWith("_test.go", StringComparison.OrdinalIgnoreCase))
+                tests.Add(whole);
+            list.Children.Add(whole);
         }
         if (results.Count == 0)
             list.Children.Add(new TextBlock { Text = $"\"{name}\"을(를) 사용하는 곳이 없습니다.", Margin = new Thickness(4), Opacity = 0.8 });
@@ -103,13 +109,36 @@ internal sealed class ReferencesPopup : Window
                 Show(arrow, rows, expand);
             collapse.Text = expand ? "Collapse All" : "Expand All";
         };
-        DockPanel.SetDock(collapse, System.Windows.Controls.Dock.Bottom);
+        FrameworkElement bottom = collapse;
+        if (testFilter)
+        {
+            var files = list.Children.Count;
+            var none = new TextBlock { Text = "_test 파일을 빼면 사용하는 곳이 없습니다.", Margin = new Thickness(4), Opacity = 0.8, Visibility = Visibility.Collapsed };
+            list.Children.Add(none);
+            var exclude = new CheckBox
+            {
+                Content = "_test 파일 제외", IsChecked = testsExcluded, Margin = new Thickness(6, 2, 10, 6), Focusable = false,
+                VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "*_test.go 파일을 목록에서 뺍니다."
+            };
+            exclude.SetResourceReference(ForegroundProperty, "BrushEDF0F6");
+            void Apply()
+            {
+                testsExcluded = exclude.IsChecked == true;
+                foreach (var group in tests)
+                    group.Visibility = testsExcluded ? Visibility.Collapsed : Visibility.Visible;
+                none.Visibility = testsExcluded && files > 0 && tests.Count == files ? Visibility.Visible : Visibility.Collapsed;
+            }
+            exclude.Click += (_, _) => Apply();
+            Apply();
+            bottom = new StackPanel { Orientation = Orientation.Horizontal, Children = { collapse, exclude } };
+        }
+        DockPanel.SetDock(bottom, System.Windows.Controls.Dock.Bottom);
         var scroll = new ScrollViewer
         {
             Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Margin = new Thickness(0, 0, 30, 0)
         };
-        var border = new Border { BorderThickness = new Thickness(1), Child = new Grid { Children = { new DockPanel { Children = { collapse, scroll } }, dock } } };
+        var border = new Border { BorderThickness = new Thickness(1), Child = new Grid { Children = { new DockPanel { Children = { bottom, scroll } }, dock } } };
         border.SetResourceReference(Border.BorderBrushProperty, "Brush373F50");
         Content = border;
 

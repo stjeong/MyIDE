@@ -333,7 +333,15 @@ public partial class MainWindow
         var copy = Entry("CopyPath");
         // "Git" of the solution: a repository can be made where there is none yet.
         var git = Entry("GitMenu");
-        git.Visibility = isSolution ? Visibility.Visible : Visibility.Collapsed;
+        // Of a file a .gitignore leaves out: it can be put under source control all the same.
+        var isIgnored = isFile && node.GitState == GitFileState.Ignored;
+        git.Visibility = isSolution || isIgnored ? Visibility.Visible : Visibility.Collapsed;
+        var addIgnored = git.Items.OfType<MenuItem>().First(menu => menu.Uid == "GitAddIgnored");
+        addIgnored.Visibility = isIgnored ? Visibility.Visible : Visibility.Collapsed;
+        addIgnored.Tag = isIgnored ? node : null;
+        addIgnored.IsEnabled = !gitBusy;
+        if (git.Items[0] is MenuItem first0)
+            first0.Visibility = isSolution ? Visibility.Visible : Visibility.Collapsed;
         if (isSolution && git.Items[0] is MenuItem initialize)
         {
             initialize.Tag = node;
@@ -394,7 +402,20 @@ public partial class MainWindow
             }
         }
         var add = Entry("AddMenu");
-        add.Visibility = isSolution ? Visibility.Visible : Visibility.Collapsed;
+        // "Add" of the solution, and of a solution folder: there it has "Existing Item..." alone,
+        // which makes files solution items of the folder.
+        var isSolutionFolder = activeSolution is not null && IsSolutionFolder(node);
+        add.Visibility = isSolution || isSolutionFolder ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var kind in add.Items.OfType<MenuItem>())
+        {
+            var existing = kind.Uid == "AddExistingItem";
+            kind.Visibility = isSolutionFolder && !existing ? Visibility.Collapsed : Visibility.Visible;
+            if (existing)
+            {
+                kind.Tag = isSolutionFolder ? node : null;
+                kind.IsEnabled = isSolutionFolder && solutionLoad is null && projectOperation is null && !renaming;
+            }
+        }
 
         // One menu serves every node. That of the solution has an order of its own: Add, the builds,
         // then the path and the folder, with a line between the three. That of a project: the

@@ -678,6 +678,7 @@
                                     <MenuItem Uid="CopyPath" Header="Copy Full Path" Click="CopyExplorerPath" Visibility="Collapsed"/>
                                     <MenuItem Uid="GitMenu" Header="Git" Visibility="Collapsed">
                                         <MenuItem Uid="GitInit" Header="Initialize a local Git repository" Click="InitializeGitRepository"/>
+                                        <MenuItem Uid="GitAddIgnored" Header="Add Ignored File to Source Control..." Click="AddIgnoredFileToGit"/>
                                     </MenuItem>
                                     <MenuItem Header="Build" CommandParameter="Build" Click="RunBuildAction"/>
                                     <MenuItem Header="Rebuild" CommandParameter="Rebuild" Click="RunBuildAction"/>
@@ -692,7 +693,7 @@
                                         <MenuItem Header="New Project..." IsEnabled="False"/>
                                         <MenuItem Header="Existing Project..." IsEnabled="False"/>
                                         <MenuItem Header="New Item..." IsEnabled="False"/>
-                                        <MenuItem Header="Existing Item..." IsEnabled="False"/>
+                                        <MenuItem Uid="AddExistingItem" Header="Existing Item..." Click="AddExistingSolutionItems"/>
                                         <MenuItem Header="New Solution Folder" IsEnabled="False"/>
                                     </MenuItem>
                                 </ContextMenu>
@@ -721,6 +722,13 @@
                                                   StrokeThickness="1.8" Width="12" Height="12" HorizontalAlignment="Left"
                                                   Visibility="Collapsed" ToolTip="Git: 변경됨"
                                                   AutomationProperties.Name="Git 변경됨"/>
+                                            <!-- A circle with a line through it: a .gitignore leaves the file out. -->
+                                            <Grid x:Name="GitIgnored" Width="12" Height="12" HorizontalAlignment="Left"
+                                                  Visibility="Collapsed" ToolTip="Git: .gitignore로 제외됨"
+                                                  AutomationProperties.Name="Git 제외됨">
+                                                <Ellipse Width="10" Height="10" Stroke="{DynamicResource BrushB8C0CF}" StrokeThickness="1.4"/>
+                                                <Path Data="M2.8,2.8 L9.2,9.2" Stroke="{DynamicResource BrushB8C0CF}" StrokeThickness="1.4"/>
+                                            </Grid>
                                         </Grid>
                                         <Grid Width="24" VerticalAlignment="Center">
                                             <TextBlock x:Name="NodeGlyph" Text="{Binding Icon}" Foreground="{DynamicResource Brush87D7CE}" FontSize="11"/>
@@ -761,9 +769,12 @@
                                         <TextBox x:Name="RenameBox" MinWidth="110" Visibility="Collapsed"
                                                  IsVisibleChanged="RenameBoxVisibilityChanged"
                                                  PreviewKeyDown="HandleRenameBoxKey" LostKeyboardFocus="CancelInlineRename"/>
-                                        <TextBlock x:Name="LoadingIcon" Text="⌛" Margin="6,0,0,0" Foreground="{DynamicResource BrushF5CF80}"
-                                                   VerticalAlignment="Center" Visibility="Collapsed" ToolTip="프로젝트 분석 중"
-                                                   AutomationProperties.Name="프로젝트 분석 중"/>
+                                        <!-- An hourglass, drawn and filled in the colour of the text: the "⌛" of the font was thin
+                                             lines in amber, hard to see on the light theme and on a selected row. -->
+                                        <Path x:Name="LoadingIcon" Margin="7,0,0,0" Width="10" Height="12" VerticalAlignment="Center"
+                                              Data="M0.5,0 H9.5 V1.6 H0.5 Z M0.5,10.4 H9.5 V12 H0.5 Z M1.6,1.6 H8.4 L5,6 Z M5,6 L8.4,10.4 H1.6 Z"
+                                              Fill="{DynamicResource BrushEDF0F6}" Visibility="Collapsed" ToolTip="프로젝트 분석 중"
+                                              AutomationProperties.Name="프로젝트 분석 중"/>
                                     </StackPanel>
                                     <HierarchicalDataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsRenaming}" Value="True">
@@ -787,6 +798,10 @@
                                         <DataTrigger Binding="{Binding GitState}" Value="Changed">
                                             <Setter TargetName="GitBadge" Property="Visibility" Value="Visible"/>
                                             <Setter TargetName="GitCheck" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding GitState}" Value="Ignored">
+                                            <Setter TargetName="GitBadge" Property="Visibility" Value="Visible"/>
+                                            <Setter TargetName="GitIgnored" Property="Visibility" Value="Visible"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding IsLoading}" Value="True">
                                             <Setter TargetName="LoadingIcon" Property="Visibility" Value="Visible"/>
@@ -840,6 +855,10 @@
                                 <Button DockPanel.Dock="Right" Content="⟳" Padding="6,0" Margin="6,0,0,0"
                                         Click="RefreshGitChanges" ToolTip="새로 고침"
                                         AutomationProperties.Name="Git 변경 내용 새로 고침"/>
+                                <!-- Left of it: pull, then push. -->
+                                <Button x:Name="GitSyncButton" DockPanel.Dock="Right" Content="⇅" Padding="6,0" Margin="6,0,0,0"
+                                        Click="SyncGitRepository" ToolTip="Sync (pull 후 push)"
+                                        AutomationProperties.Name="Git Sync"/>
                                 <TextBlock x:Name="GitBranch" Text="열린 프로젝트가 없습니다." VerticalAlignment="Center"
                                            TextTrimming="CharacterEllipsis"
                                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>

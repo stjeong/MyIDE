@@ -262,7 +262,7 @@ internal sealed record ExplorerRename(string Source, string Destination, bool Is
     private static bool PathEquals(string left, string right) =>
         StringComparer.OrdinalIgnoreCase.Equals(left, right);
 
-    private static void ValidateName(string name)
+    internal static void ValidateName(string name)
     {
         var device = name.Split('.')[0].TrimEnd();
         if (name.Length == 0 || name.EndsWith('.') || name.EndsWith(' ') ||

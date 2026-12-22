@@ -218,7 +218,7 @@ public partial class MainWindow
                 return;
             Status.Text = $"\"{name}\" · 참조 {results.Count}곳";
             new ReferencesPopup(GetWindow(editor) ?? this, name, results, editor.FontFamily,
-                async result => await ShowMatchAsync(result.Path, result.Offset, result.Length)).ShowAt(screen);
+                async result => await ShowMatchAsync(result.Path, result.Offset, result.Length), testFilter: go).ShowAt(screen);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally

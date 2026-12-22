@@ -54,20 +54,31 @@ public partial class HistoryView : UserControl, IToolTabView
     // Only the view of a whole repository has it.
     internal Func<GitCommit, Task<bool>>? Push { get; init; }
 
-    // One commit can be pushed up to; a run of commits can be squashed. Anything else has no menu.
+    // Asks for a tag and puts it on the commit; true when it did. Only the view of a whole repository has it.
+    internal Func<GitCommit, Task<bool>>? NewTag { get; init; }
+
+    // One commit can be pushed up to, or given a tag; a run of commits can be squashed. Anything else has no menu.
     private void ConfigureMenu(object sender, ContextMenuEventArgs e)
     {
         var push = Push is not null && Commits.SelectedItems.Count == 1;
         var squash = Squash is not null && SelectedRun() is not null;
         PushItem.Visibility = push ? Visibility.Visible : Visibility.Collapsed;
         SquashItem.Visibility = squash ? Visibility.Visible : Visibility.Collapsed;
-        if (refreshing || !push && !squash)
+        var tag = NewTag is not null && Commits.SelectedItems.Count == 1;
+        TagItem.Visibility = tag ? Visibility.Visible : Visibility.Collapsed;
+        if (refreshing || !push && !squash && !tag)
             e.Handled = true;
     }
 
     private async void PushSelected(object sender, RoutedEventArgs e)
     {
         if (Push is not null && Commits.SelectedItem is GitCommit commit && await Push(commit) && Reload is not null)
+            await RefreshAsync();
+    }
+
+    private async void TagSelected(object sender, RoutedEventArgs e)
+    {
+        if (NewTag is not null && Commits.SelectedItem is GitCommit commit && await NewTag(commit) && Reload is not null)
             await RefreshAsync();
     }
 
@@ -115,6 +126,9 @@ public partial class HistoryView : UserControl, IToolTabView
     }
 
     public void FocusView() => Commits.Focus();
+
+    // The list read again, as F5 does: after a commit was made elsewhere.
+    internal Task ReloadAsync() => Reload is null ? Task.CompletedTask : RefreshAsync();
 
     // After the newest commit was replaced by another: the list read again, with the new one selected.
     internal async Task ReloadWithNewestSelectedAsync()

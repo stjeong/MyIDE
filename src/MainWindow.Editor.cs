@@ -71,7 +71,9 @@ public partial class MainWindow
                 await DeleteExplorerNodeAsync(node.Original ?? node);
             return;
         }
-        if (e.Key == Key.F2 && !ExplorerFiltered && solutionLoad is null && projectOperation is null && !renaming && CanRenameNode(node))
+        if (e.Key == Key.F2 && solutionLoad is null && projectOperation is null && !renaming && CanRenameNode(node) &&
+            // The node of a folder project itself is the directory that is open.
+            !(folderProject is not null && ReferenceEquals(node.Original ?? node, workspaceRoot)))
         {
             e.Handled = true;
             node.SetRenaming(true);
@@ -473,6 +475,7 @@ public partial class MainWindow
         if (document is not null && !ConfirmClose(document))
             return;
 
+        RepositoryTabClosed(tab);
         if (floatingTabs.Remove(tab, out var window))
         {
             document?.CSharp?.Dispose();
