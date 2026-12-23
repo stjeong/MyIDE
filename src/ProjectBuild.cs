@@ -87,23 +87,19 @@ internal static class ProjectBuild
         var msbuild = !legacy ? "dotnet" : native
             ? await NativeProject.FindMsBuildAsync(NativeProject.Is(inputPath) ? NativeProject.Toolset(inputPath) : null, token)
             : await FindMsBuildAsync(token);
-        // MSBuild.exe writes in the code page of the console.
-        var encoding = native ? NativeProject.ConsoleEncoding : Encoding.UTF8;
         var start = new ProcessStartInfo(msbuild)
         {
             WorkingDirectory = Path.GetDirectoryName(inputPath)!,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = encoding,
-            StandardErrorEncoding = encoding
+            RedirectStandardError = true
         };
         LeaveDeveloperPrompt(start);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         if (!UseMsBuildServer)
             start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-        var solutionDirectory = Path.GetDirectoryName(solutionPath)!.TrimEnd('\\', '/') + "/";
+        var solutionDirectory = Path.GetDirectoryName(solutionPath)!.TrimEnd('\\', '/') + "\\";
         var command = useMsBuild ? "msbuild" : action.ToString().ToLowerInvariant();
         if (!legacy)
             start.ArgumentList.Add(command);
@@ -148,8 +144,8 @@ internal static class ProjectBuild
             (configuration is null ? "" : $"  [{configuration.Name} | {configuration.Platform}]"));
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program}을 실행할 수 없습니다.");
-        var output = ReadLinesAsync(process.StandardOutput);
-        var errors = ReadLinesAsync(process.StandardError);
+        var output = ReadLinesAsync(process.StandardOutput.BaseStream, log, token);
+        var errors = ReadLinesAsync(process.StandardError.BaseStream, log, token);
         try
         {
             await process.WaitForExitAsync(token);
@@ -166,11 +162,52 @@ internal static class ProjectBuild
             }
             throw;
         }
+    }
 
-        async Task ReadLinesAsync(StreamReader reader)
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
+
+    // The lines a build writes, each in what it is written in: an MSBuild of these years writes
+    // UTF-8 when its output is not a console, an older one and the tools some targets run write in
+    // the code page of the console. A line that is no UTF-8 is read as of that code page.
+    internal static async Task ReadLinesAsync(Stream stream, Action<string> log, CancellationToken token)
+    {
+        var console = NativeProject.ConsoleEncoding;
+        var line = new MemoryStream();
+        var buffer = new byte[8192];
+        var first = true;
+        int read;
+        while ((read = await stream.ReadAsync(buffer, token)) > 0)
         {
-            while (await reader.ReadLineAsync(token) is { } line)
-                log(line);
+            for (var index = 0; index < read; index++)
+            {
+                if (buffer[index] == (byte)'\n')
+                    Flush();
+                else
+                    line.WriteByte(buffer[index]);
+            }
+        }
+        if (line.Length > 0)
+            Flush();
+
+        void Flush()
+        {
+            var bytes = line.GetBuffer().AsSpan(0, (int)line.Length);
+            if (first && bytes.StartsWith(Encoding.UTF8.Preamble))
+                bytes = bytes[3..];
+            first = false;
+            if (bytes.Length > 0 && bytes[^1] == (byte)'\r')
+                bytes = bytes[..^1];
+            string text;
+            try
+            {
+                text = StrictUtf8.GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                text = console.GetString(bytes);
+            }
+            line.SetLength(0);
+            log(text);
         }
     }
 

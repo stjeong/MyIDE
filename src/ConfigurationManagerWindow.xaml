@@ -1,0 +1,91 @@
+<Window x:Class="MyIDE.ConfigurationManagerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Configuration Manager" Width="760" Height="500" MinWidth="620" MinHeight="300"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" UseLayoutRounding="True"
+        Background="{DynamicResource Brush202633}" Foreground="{DynamicResource BrushEDF0F6}" FontFamily="Segoe UI" FontSize="13">
+    <DockPanel Margin="12">
+        <Grid DockPanel.Dock="Top">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Active solution configuration:" Margin="0,0,0,4"/>
+                <ComboBox x:Name="SolutionConfiguration" DisplayMemberPath="Name" SelectionChanged="SolutionConfigurationChanged"
+                          AutomationProperties.Name="Active solution configuration"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <TextBlock Text="Active solution platform:" Margin="0,0,0,4"/>
+                <ComboBox x:Name="SolutionPlatform" SelectionChanged="SolutionPlatformChanged"
+                          AutomationProperties.Name="Active solution platform"/>
+            </StackPanel>
+        </Grid>
+        <DockPanel DockPanel.Dock="Top" Margin="0,12,0,4">
+            <CheckBox x:Name="ExcludeUnloaded" DockPanel.Dock="Right" Content="unloaded 프로젝트 제외" VerticalAlignment="Center"
+                      Foreground="{DynamicResource BrushEDF0F6}" Click="ExcludeUnloadedChanged"/>
+            <TextBlock Text="Project contexts (check the project configurations to build or deploy):" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <Button DockPanel.Dock="Right" Content="Close" IsDefault="True" IsCancel="True" MinWidth="90" Padding="8,4"
+                    Click="CloseWindow"/>
+            <TextBlock x:Name="Note" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       Foreground="{DynamicResource BrushB8C0CF}"/>
+        </DockPanel>
+        <Border BorderBrush="{DynamicResource Brush373F50}" BorderThickness="1">
+            <DockPanel>
+                <!-- The same columns as a row below; the room at the right is that of its scroll bar. -->
+                <Border DockPanel.Dock="Top" Background="{DynamicResource Brush30394A}" Padding="4,4,17,4">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="160"/>
+                            <ColumnDefinition Width="160"/>
+                            <ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="70"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Project" Margin="4,0,0,0"/>
+                        <TextBlock Grid.Column="1" Text="Configuration" Margin="4,0,0,0"/>
+                        <TextBlock Grid.Column="2" Text="Platform" Margin="4,0,0,0"/>
+                        <TextBlock Grid.Column="3" Text="Build" HorizontalAlignment="Center"/>
+                        <TextBlock Grid.Column="4" Text="Deploy" HorizontalAlignment="Center"/>
+                    </Grid>
+                </Border>
+                <ListBox x:Name="Projects" Background="{DynamicResource Brush151922}" BorderThickness="0"
+                         Foreground="{DynamicResource BrushEDF0F6}" HorizontalContentAlignment="Stretch"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Visible"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         AutomationProperties.Name="Project contexts">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="160"/>
+                                    <ColumnDefinition Width="160"/>
+                                    <ColumnDefinition Width="70"/>
+                                    <ColumnDefinition Width="70"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{Binding Name}" ToolTip="{Binding Path}" Margin="4,0,0,0" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <ComboBox Grid.Column="1" Margin="2,0" ItemsSource="{Binding Configurations}"
+                                          SelectedItem="{Binding Configuration, Mode=TwoWay}"
+                                          AutomationProperties.Name="Configuration"/>
+                                <ComboBox Grid.Column="2" Margin="2,0" ItemsSource="{Binding Platforms}"
+                                          SelectedItem="{Binding Platform, Mode=TwoWay}"
+                                          AutomationProperties.Name="Platform"/>
+                                <CheckBox Grid.Column="3" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          IsChecked="{Binding Build, Mode=TwoWay}" AutomationProperties.Name="Build"/>
+                                <CheckBox Grid.Column="4" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          IsChecked="{Binding Deploy, Mode=TwoWay}" IsEnabled="{Binding CanDeploy}"
+                                          AutomationProperties.Name="Deploy"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+        </Border>
+    </DockPanel>
+</Window>

@@ -673,8 +673,11 @@
                                         <MenuItem Uid="Directory" Header="디렉터리" Click="AddExplorerItem"/>
                                     </MenuItem>
                                     <MenuItem Uid="Delete" Header="Delete" InputGestureText="Del" Click="DeleteExplorerItem"/>
-                                    <MenuItem Uid="OpenFolder" Header="Open In File Explorer" Click="OpenExplorerFolder"/>
-                                    <MenuItem Uid="OpenTerminal" Header="Open In Terminal" Click="OpenExplorerTerminal"/>
+                                    <MenuItem Uid="OpenMenu" Header="Open">
+                                        <MenuItem Uid="OpenFolder" Header="In File Explorer" Click="OpenExplorerFolder"/>
+                                        <MenuItem Uid="OpenTerminal" Header="In Terminal" Click="OpenExplorerTerminal"/>
+                                        <MenuItem Uid="OpenRepository" Header="Git Repository in Browser" Click="OpenRepositoryInBrowser"/>
+                                    </MenuItem>
                                     <MenuItem Uid="CopyPath" Header="Copy Full Path" Click="CopyExplorerPath" Visibility="Collapsed"/>
                                     <MenuItem Uid="GitMenu" Header="Git" Visibility="Collapsed">
                                         <MenuItem Uid="GitInit" Header="Initialize a local Git repository" Click="InitializeGitRepository"/>
@@ -689,6 +692,7 @@
                                     <MenuItem Uid="SetStartup" Header="Set as Startup Project" Click="SetStartupProject" Visibility="Collapsed"/>
                                     <MenuItem Uid="UnloadProject" Header="Unload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
                                     <MenuItem Uid="ReloadProject" Header="Reload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
+                                    <MenuItem Uid="ConfigurationManager" Header="Configuration Manager..." Click="ShowConfigurationManager" Visibility="Collapsed"/>
                                     <MenuItem Uid="AddMenu" Header="Add" Visibility="Collapsed">
                                         <MenuItem Header="New Project..." IsEnabled="False"/>
                                         <MenuItem Header="Existing Project..." IsEnabled="False"/>
@@ -734,6 +738,7 @@
                                             <TextBlock x:Name="NodeGlyph" Text="{Binding Icon}" Foreground="{DynamicResource Brush87D7CE}" FontSize="11"/>
                                             <Image x:Name="FolderIcon" Source="{x:Static local:ShellIcons.Folder}"
                                                    Width="16" Height="16" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                            <Image Source="{Binding FileIcon}" Width="16" Height="16" HorizontalAlignment="Left"/>
                                             <!-- Over the corner of a project: a play mark when it can be started, a library mark when not. -->
                                             <Canvas x:Name="ExeBadge" Width="9" Height="9" HorizontalAlignment="Left"
                                                     VerticalAlignment="Bottom" Margin="12,0,0,-2" Visibility="Collapsed"
@@ -784,6 +789,9 @@
                                         <DataTrigger Binding="{Binding IsFolder}" Value="True">
                                             <Setter TargetName="NodeGlyph" Property="Visibility" Value="Collapsed"/>
                                             <Setter TargetName="FolderIcon" Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding HasFileIcon}" Value="True">
+                                            <Setter TargetName="NodeGlyph" Property="Visibility" Value="Collapsed"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding HasError}" Value="True">
                                             <Setter TargetName="ErrorBadge" Property="Visibility" Value="Visible"/>

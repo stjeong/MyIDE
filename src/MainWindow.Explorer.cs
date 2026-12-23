@@ -317,16 +317,23 @@ public partial class MainWindow
 
         var entries = header.ContextMenu.Items.OfType<MenuItem>().ToList();
         MenuItem Entry(string uid) => entries.First(menu => menu.Uid == uid);
-        var item = Entry("OpenFolder");
+        // "Open": in the file explorer, in a terminal and, for the node at the top, the site of
+        // its git repository in the browser.
+        var item = Entry("OpenMenu");
+        MenuItem Opening(string uid) => item.Items.OfType<MenuItem>().First(menu => menu.Uid == uid);
         var isFile = IsFileNode(node);
-        item.Header = isFile ? "Open Containing Folder" : "Open In File Explorer";
-        item.Tag = node;
+        var folder = Opening("OpenFolder");
+        folder.Header = isFile ? "Containing Folder" : "In File Explorer";
+        folder.Tag = node;
+        var repository = Opening("OpenRepository");
+        repository.Visibility = node == activeSolution?.Root || ReferenceEquals(node, workspaceRoot) ? Visibility.Visible : Visibility.Collapsed;
+        repository.Tag = node;
         // "Delete" for what the Del key works on, with a line between it and the rest.
         var delete = Entry("Delete");
         delete.Visibility = CanDeleteExplorerNode(node) ? Visibility.Visible : Visibility.Collapsed;
         delete.Tag = node;
         // A command prompt in the directory of a solution, project or directory; a file has none.
-        var terminal = Entry("OpenTerminal");
+        var terminal = Opening("OpenTerminal");
         terminal.Visibility = isFile ? Visibility.Collapsed : Visibility.Visible;
         terminal.Tag = node;
         var isSolution = node == activeSolution?.Root;
@@ -417,6 +424,11 @@ public partial class MainWindow
             }
         }
 
+        // "Configuration Manager..." of the solution, below its builds.
+        var manager = Entry("ConfigurationManager");
+        manager.Visibility = isSolution ? Visibility.Visible : Visibility.Collapsed;
+        manager.IsEnabled = solutionLoad is null && projectOperation is null && !renaming;
+
         // One menu serves every node. That of the solution has an order of its own: Add, the builds,
         // then the path and the folder, with a line between the three. That of a project: the
         // builds, what is done with the project, then the folder.
@@ -425,8 +437,8 @@ public partial class MainWindow
         MenuItem[] loads = [startup, Entry("UnloadProject"), Entry("ReloadProject")];
         MenuItem[] first = [Entry("NewItem"), item, copy];
         List<object> ordered = isSolution
-            ? [add, new Separator(), .. builds, new Separator(), copy, item,
-               .. entries.Where(menu => menu != add && menu != copy && menu != item && !builds.Contains(menu))]
+            ? [add, new Separator(), .. builds, manager, new Separator(), copy, item,
+               .. entries.Where(menu => menu != add && menu != copy && menu != item && menu != manager && !builds.Contains(menu))]
             : isProject
             // An unloaded project has no builds, so no line below them either.
             // "Properties" is the last, below a line of its own.
@@ -540,6 +552,33 @@ public partial class MainWindow
         catch (System.ComponentModel.Win32Exception error)
         {
             MessageBox.Show(this, error.Message, "터미널", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    // "Open > Git Repository in Browser" of the node at the top: the page of the remote the
+    // repository pushes to.
+    private async void OpenRepositoryInBrowser(object sender, RoutedEventArgs e)
+    {
+        var node = (ExplorerNode)((MenuItem)sender).Tag;
+        var directory = node.IsFolder ? node.DirectoryPath : Path.GetDirectoryName(node.PathHint!);
+        if (directory is null || !Directory.Exists(directory))
+            return;
+        var (url, problem) = await Task.Run(() => GitStatus.ReadWebUrlAsync(directory, CancellationToken.None));
+        if (closing)
+            return;
+        if (url is null)
+        {
+            Status.Text = $"Git Repository in Browser · {problem}";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+            Status.Text = url;
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            MessageBox.Show(this, error.Message, "Git Repository in Browser", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

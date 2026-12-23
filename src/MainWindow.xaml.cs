@@ -218,11 +218,19 @@ public partial class MainWindow : Window
     private void CanCloseSolution(object sender, CanExecuteRoutedEventArgs e) =>
         e.CanExecute = !renaming && (solutionLoad is not null || SolutionTree.ItemsSource is not null);
 
-    private void CloseSolution(object sender, ExecutedRoutedEventArgs e)
+    private void CloseSolution(object sender, ExecutedRoutedEventArgs e) => TryCloseSolution();
+
+    // Closes what is open, with its editors, and empties the panes that told of it. false: the user
+    // gave up at the question about unsaved changes, and everything stays as it is.
+    private bool TryCloseSolution()
     {
+        if (!CanCloseEditors())
+            return false;
+        // Before the tabs go: the files that are open are kept for the next time.
         var stateSaved = SaveWorkspaceTree();
         var load = solutionLoad;
         solutionLoad = null;
+        ShowLoadCursor();
         load?.Cancel();
         debugger?.Stop();
         workspaceRoot = null;
@@ -235,6 +243,10 @@ public partial class MainWindow : Window
         SolutionTree.ItemsSource = null;
         ExplorerSearch.Clear();
         UpdateExplorerName();
+        CloseAllTabs();
+        BuildOutput.Clear();
+        ResetProblems();
+        ClearDebugState();
         RefreshGitStatus();
         SetSolutionConfigurations([], null);
         UpdateEditorVisibility();
@@ -242,6 +254,24 @@ public partial class MainWindow : Window
         Status.Text = stateSaved ? "준비" : "솔루션 탐색기 상태를 저장할 수 없습니다.";
         RefreshRecentSolutionsMenu();
         CommandManager.InvalidateRequerySuggested();
+        return true;
+    }
+
+    // Every tab, also those in windows of their own, without asking: the question about unsaved
+    // changes has been answered.
+    private void CloseAllTabs()
+    {
+        foreach (var tab in AllTabs().ToArray())
+        {
+            // Out of the list first, so the window's Closing handler leaves the tab alone.
+            var floating = floatingTabs.Remove(tab, out var window);
+            RepositoryTabClosed(tab);
+            (tab.Tag as EditorTab)?.CSharp?.Dispose();
+            if (floating)
+                window!.Close();
+            else
+                EditorTabs.Items.Remove(tab);
+        }
     }
 
     private void RefreshRecentSolutionsMenu()
@@ -276,6 +306,14 @@ public partial class MainWindow : Window
             await OpenRequestedAsync(dialog.FileName);
     }
 
+    // An hourglass over the whole window for as long as a solution or a folder is being loaded.
+    private void ShowLoadCursor()
+    {
+        var loading = solutionLoad is not null && !closing;
+        ForceCursor = loading;
+        Cursor = loading ? Cursors.Wait : null;
+    }
+
     private async Task LoadSolutionAsync(string path)
     {
         if (solutionLoad is not null || closing)
@@ -283,6 +321,7 @@ public partial class MainWindow : Window
 
         using var load = new CancellationTokenSource();
         solutionLoad = load;
+        ShowLoadCursor();
         var token = load.Token;
         RecentSolutionsMenu.IsEnabled = false;
         CommandManager.InvalidateRequerySuggested();
@@ -408,6 +447,7 @@ public partial class MainWindow : Window
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
+            ShowLoadCursor();
         }
     }
 
@@ -468,9 +508,8 @@ public partial class MainWindow : Window
                 }
                 return;
             }
-            if (answer is null)
+            if (answer is null || !TryCloseSolution())
                 return;
-            CloseSolution(this, null!);
         }
 
         if (type is not null && Directory.Exists(path))
@@ -512,6 +551,7 @@ public partial class MainWindow : Window
 
         using var load = new CancellationTokenSource();
         solutionLoad = load;
+        ShowLoadCursor();
         var token = load.Token;
         RecentSolutionsMenu.IsEnabled = false;
         CommandManager.InvalidateRequerySuggested();
@@ -575,6 +615,7 @@ public partial class MainWindow : Window
                     CommandManager.InvalidateRequerySuggested();
                 }
             }
+            ShowLoadCursor();
         }
     }
 

@@ -12,6 +12,9 @@ public sealed class ExplorerNode(string name, string icon, string? pathHint = nu
     public string Icon { get; } = icon;
     public string? PathHint { get; } = pathHint;
     public bool IsFolder => Icon == "▸";
+    // Of a file: the icon the shell shows for its extension. A C# source keeps its "C#" mark.
+    public System.Windows.Media.ImageSource? FileIcon => Icon == "·" ? ShellIcons.OfFile(PathHint ?? Name) : null;
+    public bool HasFileIcon => FileIcon is not null;
     internal Guid? SolutionEntryId { get; init; }
     internal ProjectSource? SourceProject { get; init; }
     // Of a node shown for a search of the explorer: the node of the tree it is a copy of.
@@ -147,6 +150,23 @@ internal sealed record BuildConfiguration(string Name, string Platform)
 internal sealed record SolutionStructure(ExplorerNode Root, IReadOnlyList<ExplorerNode> Projects,
     IReadOnlyList<SolutionConfiguration> Configurations, IReadOnlyDictionary<string, BuildConfiguration> ProjectConfigurations)
 {
+    public IReadOnlyDictionary<string, BuildConfiguration> ProjectConfigurations { get; private set; } = ProjectConfigurations;
+    // Those the solution names but does not build: no "Build.0" line, as when "Build" is not
+    // checked in the Configuration Manager.
+    private IReadOnlySet<string> notBuilt = new HashSet<string>();
+
+    // What the solution file says of its projects, when it is read and whenever that is changed.
+    internal void SetContexts(IReadOnlyDictionary<string, ProjectContext> contexts)
+    {
+        ProjectConfigurations = contexts.ToDictionary(pair => pair.Key,
+            pair => new BuildConfiguration(pair.Value.Configuration, pair.Value.Platform), StringComparer.OrdinalIgnoreCase);
+        notBuilt = contexts.Where(pair => !pair.Value.Build).Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    // Whether a build of the solution under the selected configuration builds the project.
+    public bool Builds(Guid projectId, BuildConfiguration selected) =>
+        !notBuilt.Contains($"{projectId:B}.{selected.Name}|{selected.Platform}");
+
     public BuildConfiguration GetProjectConfiguration(Guid projectId, BuildConfiguration selected)
     {
         var configuration = ProjectConfigurations.GetValueOrDefault($"{projectId:B}.{selected.Name}|{selected.Platform}")
@@ -165,7 +185,7 @@ internal static partial class SolutionLoader
     private const string FileItemTypes =
         "Compile,Content,None,EmbeddedResource,Resource,Page,ApplicationDefinition," +
         "AdditionalFiles,EditorConfigFiles,SplashScreen,COMFileReference,RazorComponent," +
-        "RazorGenerate,UpToDateCheckInput";
+        "RazorGenerate,UpToDateCheckInput,Protobuf";
 
     [GeneratedRegex("""^\s*Project\s*\(\s*"(?<type>[^"]+)"\s*\)\s*=\s*"(?<name>[^"]+)"\s*,\s*"(?<path>[^"]+)"\s*,\s*"(?<id>[^"]+)"\s*$""")]
     internal static partial Regex ProjectLine();
@@ -194,7 +214,9 @@ internal static partial class SolutionLoader
             .Select(group => new SolutionConfiguration(group.Key,
                 group.Select(pair => pair.Platform).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()))
             .ToArray();
-        return new SolutionStructure(root, projects, configurations, ReadProjectConfigurations(lines));
+        var solution = new SolutionStructure(root, projects, configurations, ReadProjectConfigurations(lines));
+        solution.SetContexts(SolutionContexts.Read(lines));
+        return solution;
     }
 
     private static Dictionary<string, BuildConfiguration> ReadProjectConfigurations(string[] lines)
@@ -787,7 +809,7 @@ internal static partial class SolutionLoader
         }
     }
 
-    private static async Task<JsonDocument> EvaluateAsync(string projectPath, string solutionPath,
+    private static async Task<JsonDocument> RunEvaluationAsync(string projectPath, string solutionPath,
         string? framework, string? visualStudioTools, CancellationToken token, BuildConfiguration? configuration = null,
         string? properties = null, string[]? more = null)
     {
@@ -802,7 +824,7 @@ internal static partial class SolutionLoader
         ProjectBuild.LeaveDeveloperPrompt(start);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-        var solutionDir = Path.GetDirectoryName(solutionPath)!.TrimEnd('\\', '/') + "/";
+        var solutionDir = Path.GetDirectoryName(solutionPath)!.TrimEnd('\\', '/') + "\\";
         string[] args =
         [
             "msbuild", projectPath, "-nologo",

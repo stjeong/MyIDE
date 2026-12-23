@@ -462,6 +462,50 @@ internal static class GitStatus
             : Describe(await RunAsync(root, null, token, "push", "-u", remote, "HEAD"));
     }
 
+    // The page of the remote of the repository the directory is in, for a browser.
+    public static async Task<(string? Url, string? Problem)> ReadWebUrlAsync(string directory, CancellationToken token)
+    {
+        if (FindRoot(Path.GetFullPath(directory), []) is not { } root)
+            return (null, "Git 저장소가 아닙니다.");
+        if (await ReadPushTargetAsync(root, token) is not { Remote.Length: > 0 } target)
+            return (null, "원격 저장소가 등록되어 있지 않습니다.");
+        var address = (await ReadOutputAsync(root, token, "remote", "get-url", target.Remote))?.Trim();
+        return address is { Length: > 0 } && WebUrlOf(address) is { } url
+            ? (url, null) : (null, $"원격 저장소의 주소를 웹 주소로 바꿀 수 없습니다. ({address})");
+    }
+
+    // "git@github.com:owner/repo.git", "ssh://git@host:22/owner/repo.git" and
+    // "https://user@host/owner/repo.git" all as "https://host/owner/repo"; null for what is no such address.
+    internal static string? WebUrlOf(string address)
+    {
+        address = address.Trim();
+        string scheme = "https", host, path;
+        if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "ssh" or "git")
+        {
+            if (uri.Scheme == "http")
+                scheme = "http";
+            // The port of a web address is that of the site; that of ssh is not.
+            host = uri.Scheme is "http" or "https" && !uri.IsDefaultPort ? $"{uri.Host}:{uri.Port}" : uri.Host;
+            path = uri.AbsolutePath;
+        }
+        else if (!address.Contains("://") && address.IndexOf(':') is > 0 and var colon && !address[..colon].Contains('/') &&
+                 !address[..colon].Contains('\\') && colon > 1)
+        {
+            // The form of scp: [user@]host:path
+            host = address[(address.LastIndexOf('@', colon) + 1)..colon];
+            path = "/" + address[(colon + 1)..].TrimStart('/');
+        }
+        else
+            return null;
+
+        path = path.TrimEnd('/');
+        if (path.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+            path = path[..^4];
+        var url = $"{scheme}://{host}{path}";
+        return host.Length > 0 && path.Length > 1 && Uri.TryCreate(url, UriKind.Absolute, out var web) &&
+            web.Scheme is "http" or "https" ? web.AbsoluteUri : null;
+    }
+
     // Where a push from this repository goes by default; null when it has no remote.
     public static async Task<PushTarget?> ReadPushTargetAsync(string root, CancellationToken token)
     {

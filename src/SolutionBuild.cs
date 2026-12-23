@@ -40,7 +40,14 @@ internal static partial class SolutionBuild
         }
         if (solution is not null && action is ProjectAction.Build or ProjectAction.Rebuild)
         {
-            var (units, reason) = await PlanAsync(solution, solutionPath, excluded, token);
+            // Those the Configuration Manager has "Build" unchecked for, under this configuration.
+            var skipped = configuration is null ? [] : solution.Projects
+                .Where(node => node.SourceProject is { } source && !excluded.Contains(source.Id) && !solution.Builds(source.Id, configuration))
+                .ToList();
+            if (skipped.Count > 0)
+                log($"Configuration Manager에서 Build 해제된 프로젝트 제외: {string.Join(", ", skipped.Select(node => node.Name).Distinct())}");
+            var left = excluded.Concat(skipped.Select(node => node.SourceProject!.Id)).ToHashSet();
+            var (units, reason) = await PlanAsync(solution, solutionPath, left, token);
             if (units is not null)
             {
                 if (action == ProjectAction.Rebuild && await RunWholeAsync(ProjectAction.Clean, solutionPath, configuration, excluded, log, token) is not 0 and var cleaned)
@@ -146,11 +153,12 @@ internal static partial class SolutionBuild
         foreach (var id in ids)
         {
             var key = $"{id}.{selection}";
-            var target = existing.GetValueOrDefault(key + ".ActiveCfg") ?? selection;
-            if (!existing.ContainsKey(key + ".ActiveCfg"))
-                missing.Add($"\t\t{key}.ActiveCfg = {target}");
+            // A project the solution names without "Build.0" is one it is told not to build.
+            if (existing.ContainsKey(key + ".ActiveCfg"))
+                continue;
+            missing.Add($"\t\t{key}.ActiveCfg = {selection}");
             if (!existing.ContainsKey(key + ".Build.0"))
-                missing.Add($"\t\t{key}.Build.0 = {target}");
+                missing.Add($"\t\t{key}.Build.0 = {selection}");
         }
         if (missing.Count == 0)
             return solutionPath;

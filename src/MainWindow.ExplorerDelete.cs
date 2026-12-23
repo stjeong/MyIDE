@@ -26,7 +26,7 @@ public partial class MainWindow
             var what = solution is not null ? "솔루션" : "프로젝트";
             if (ThemedQuestion.Ask(this, title, $"{what} \"{node.Name}\"을(를) 닫을까요(unload)?",
                     "파일은 그대로 두고 MyIDE에서만 닫습니다.") == true)
-                CloseSolution(this, null!);
+                TryCloseSolution();
             return;
         }
 
