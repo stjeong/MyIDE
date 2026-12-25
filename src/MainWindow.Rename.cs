@@ -10,7 +10,19 @@ namespace MyIDE;
 
 public partial class MainWindow
 {
-    private bool renaming;
+    // While MyIDE changes files of the solution itself. What it wrote to the solution file by then
+    // is not a change of another program (MainWindow.ExternalChanges.cs).
+    private bool renaming
+    {
+        get => changingFiles;
+        set
+        {
+            changingFiles = value;
+            if (!value)
+                KeepSolutionStamp();
+        }
+    }
+    private bool changingFiles;
 
     private static bool CanRenameNode(ExplorerNode node) =>
         node.IsFolder

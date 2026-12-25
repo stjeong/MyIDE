@@ -15,14 +15,86 @@ public partial class MainWindow
     private CancellationTokenSource? navigation;
 
     // path is the file the pane shows, also when the pane holds an older version of it.
-    private void AttachEditorKeys(TextEditor editor, string path)
+    // code: the pane shows the text of the file and not a dump of it, so its menu can go to definitions.
+    // Whether Shift+F12 finds the references of what the caret is on in a file of this kind.
+    private static bool CanFindReferences(string path) =>
+        IsCSharp(path) || PythonEditorSupport.Handles(path) || GoEditorSupport.Handles(path) || CppEditorSupport.Handles(path);
+
+    private Task FindAllReferencesAsync(TextEditor editor, string path) =>
+        FindReferencesAsync(editor, path, IsCSharp(path) ? IsCSharp
+            : PythonEditorSupport.Handles(path) ? PythonEditorSupport.Handles
+            : GoEditorSupport.Handles(path) ? GoEditorSupport.Handles : CppEditorSupport.Handles);
+
+    // Whether F12 goes to the definition of what the caret is on in this editor.
+    private static bool CanGoToDefinition(TextEditor editor, string path) =>
+        IsCSharp(path) || PythonEditorSupport.Handles(path) || GoEditorSupport.Handles(path) || CppEditorSupport.Of(editor) is not null;
+
+    private async Task GoToDefinitionOfAsync(TextEditor editor, string path)
+    {
+        if (IsCSharp(path))
+            await GoToDefinitionAsync(editor, path);
+        else if (PythonEditorSupport.Handles(path))
+            await GoToTextDefinitionAsync(editor, path, PythonEditorSupport.Handles, PythonNavigation.Find);
+        else if (GoEditorSupport.Handles(path))
+            await GoToTextDefinitionAsync(editor, path, GoEditorSupport.Handles, GoDefinitionFinder(path));
+        else if (CppEditorSupport.Of(editor) is { } cpp)
+        {
+            Status.Text = "정의를 찾는 중…";
+            var target = await cpp.FindDefinitionAsync();
+            if (closing)
+                return;
+            if (target is null)
+                Status.Text = "정의를 찾을 수 없습니다.";
+            else
+                await ShowDefinitionAsync(editor, path, target.Path, target.Start, target.Length);
+        }
+    }
+
+    // The menu of a right-click in an editor: to the definition and the references where the keys
+    // for them work, and the clipboard. Cut and Paste are off by themselves in a pane that is read only.
+    private void AttachEditorMenu(TextEditor editor, string path, bool code)
+    {
+        var definition = new System.Windows.Controls.MenuItem { Header = "Go To Definition", InputGestureText = "F12" };
+        definition.Click += async (_, _) => await GoToDefinitionOfAsync(editor, path);
+        var references = new System.Windows.Controls.MenuItem { Header = "Find All References", InputGestureText = "Shift+F12" };
+        references.Click += async (_, _) => await FindAllReferencesAsync(editor, path);
+        var separator = new System.Windows.Controls.Separator();
+        var menu = new System.Windows.Controls.ContextMenu { Items = { definition, references, separator } };
+        foreach (var (header, command) in new[] { ("Cut", ApplicationCommands.Cut), ("Copy", ApplicationCommands.Copy), ("Paste", ApplicationCommands.Paste) })
+            menu.Items.Add(new System.Windows.Controls.MenuItem { Header = header, Command = command, CommandTarget = editor.TextArea });
+        editor.ContextMenu = menu;
+        editor.ContextMenuOpening += (_, e) =>
+        {
+            // By the mouse: what is clicked is what the menu is about, unless it is in the selection.
+            if (e.CursorLeft >= 0 && editor.GetPositionFromPoint(Mouse.GetPosition(editor)) is { } position)
+            {
+                var offset = editor.Document.GetOffset(position.Location);
+                if (offset < editor.SelectionStart || offset > editor.SelectionStart + editor.SelectionLength)
+                {
+                    editor.TextArea.ClearSelection();
+                    editor.TextArea.Caret.Position = position;
+                }
+            }
+            var canDefine = code && CanGoToDefinition(editor, path);
+            var canRefer = code && CanFindReferences(path);
+            definition.Visibility = canDefine ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            references.Visibility = canRefer ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            separator.Visibility = canDefine || canRefer ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        };
+    }
+
+    private void AttachEditorKeys(TextEditor editor, string path, bool code = true)
     {
         TrackPlaces(editor, path);
+        AttachEditorMenu(editor, path, code);
         editor.PreviewKeyDown += async (_, e) =>
         {
             var modifiers = Keyboard.Modifiers;
             // Reached only in a detached tab; in the main window the window itself takes the key.
             if (HandlePlaceKey(e))
+                return;
+            // The keys of the extensions, also the second of two.
+            if (HandleExtensionKey(editor, e))
                 return;
             if (e.Key == Key.Delete && modifiers == ModifierKeys.None && JoinBlankLine(editor))
                 e.Handled = true;
@@ -39,41 +111,15 @@ public partial class MainWindow
                 }
                 editor.Focus();
             }
-            else if (e.Key == Key.F12 && modifiers == ModifierKeys.Shift &&
-                     (IsCSharp(path) || PythonEditorSupport.Handles(path) || GoEditorSupport.Handles(path) ||
-                      CppEditorSupport.Handles(path)))
+            else if (e.Key == Key.F12 && modifiers == ModifierKeys.Shift && CanFindReferences(path))
             {
                 e.Handled = true;
-                await FindReferencesAsync(editor, path, IsCSharp(path) ? IsCSharp
-                    : PythonEditorSupport.Handles(path) ? PythonEditorSupport.Handles
-                    : GoEditorSupport.Handles(path) ? GoEditorSupport.Handles : CppEditorSupport.Handles);
+                await FindAllReferencesAsync(editor, path);
             }
-            else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && IsCSharp(path))
+            else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && CanGoToDefinition(editor, path))
             {
                 e.Handled = true;
-                await GoToDefinitionAsync(editor, path);
-            }
-            else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && PythonEditorSupport.Handles(path))
-            {
-                e.Handled = true;
-                await GoToTextDefinitionAsync(editor, path, PythonEditorSupport.Handles, PythonNavigation.Find);
-            }
-            else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && GoEditorSupport.Handles(path))
-            {
-                e.Handled = true;
-                await GoToTextDefinitionAsync(editor, path, GoEditorSupport.Handles, GoDefinitionFinder(path));
-            }
-            else if (e.Key == Key.F12 && modifiers == ModifierKeys.None && CppEditorSupport.Of(editor) is { } cpp)
-            {
-                e.Handled = true;
-                Status.Text = "정의를 찾는 중…";
-                var target = await cpp.FindDefinitionAsync();
-                if (closing)
-                    return;
-                if (target is null)
-                    Status.Text = "정의를 찾을 수 없습니다.";
-                else
-                    await ShowDefinitionAsync(editor, path, target.Path, target.Start, target.Length);
+                await GoToDefinitionOfAsync(editor, path);
             }
             else if (e.Key == Key.F && modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
             {
@@ -178,7 +224,9 @@ public partial class MainWindow
                 sources[true].ToArray(), sources[false].ToArray(), symbols,
                 project?.Path is { } projectPath
                     ? () => MetadataSource.ReferencePathsAsync(projectPath, activeSolution?.Root.PathHint ?? projectPath) : null,
-                request.Token);
+                request.Token,
+                project?.Path is { } usingsOf
+                    ? () => MetadataSource.GlobalUsingsAsync(usingsOf, activeSolution?.Root.PathHint ?? usingsOf) : null);
             if (closing || request.IsCancellationRequested)
                 return;
             if (result.Target is not { } target)

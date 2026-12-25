@@ -1033,7 +1033,7 @@ public partial class MainWindow
             // The right pane is a real editor of the working file. When the file is already open,
             // both tabs edit one document, so they cannot drift apart.
             var shared = FindEditor(path)?.Tag as EditorTab;
-            var editor = CreateTextEditor(file!.Text);
+            var editor = CreateTextEditor(file!.Text, path);
             if (shared is not null)
                 editor.Document = shared.Editor.Document;
             if (PythonEditorSupport.Handles(path))
@@ -1107,7 +1107,7 @@ public partial class MainWindow
 
     private TextEditor CreateReadOnlyPane(string text, string path)
     {
-        var editor = CreateTextEditor(text);
+        var editor = CreateTextEditor(text, path);
         editor.IsReadOnly = true;
         AttachEditorKeys(editor, path);
         if (IsCSharp(path))

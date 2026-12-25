@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What an extension of MyIDE is written against. For .NET Standard, so an extension can be
+       built for any .NET that MyIDE runs on. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>MyIDE.Extensibility</RootNamespace>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>

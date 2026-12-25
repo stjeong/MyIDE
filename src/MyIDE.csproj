@@ -7,13 +7,17 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>MyIDE.ico</ApplicationIcon>
-    <Version>0.1.338</Version>
+    <Version>0.1.351</Version>
     <RollForward>Major</RollForward>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
     <PackageReference Include="ICSharpCode.Decompiler" Version="11.3.0.10298" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" Version="4.14.0" />
+  </ItemGroup>
+  <!-- What extensions of the editor are written against: MyIDE.Extensibility.dll, beside MyIDE.exe. -->
+  <ItemGroup>
+    <ProjectReference Include="..\extensibility\MyIDE.Extensibility.csproj" />
   </ItemGroup>
   <!-- The debugger for .NET Framework programs, in the bitness of each kind of program: built with
        MyIDE into fxdebug\x64 and fxdebug\x86 beside it, and published with it. -->

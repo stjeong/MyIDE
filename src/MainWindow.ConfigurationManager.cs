@@ -40,6 +40,7 @@ public partial class MainWindow
                 var updated = SolutionContexts.Apply(file.Text, changes) ?? throw new InvalidDataException("솔루션 파일에서 구성 섹션을 쓸 자리를 찾지 못했습니다.");
                 File.WriteAllBytes(solutionPath, [.. file.Encoding.GetPreamble(), .. file.Encoding.GetBytes(updated)]);
                 solution.SetContexts(SolutionContexts.Read(updated.Split('\n')));
+                KeepSolutionStamp();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
                 or NotSupportedException or EncoderFallbackException or InvalidDataException)

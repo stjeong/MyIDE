@@ -41,7 +41,8 @@ internal static class MetadataSource
     private static readonly Guid SourceLinkKind = new("CC110556-A091-4D38-9FEC-25AB9A351A6A");
     private static readonly Guid EmbeddedSourceKind = new("0E8A571B-6926-466E-B4AD-8AB04611F5FE");
 
-    private sealed record ProjectReferences(IReadOnlyList<string> Paths, string? OutputDirectory, string Framework, string Version);
+    private sealed record ProjectReferences(IReadOnlyList<string> Paths, string? OutputDirectory, string Framework, string Version,
+        string Usings);
 
     // What was fetched or decompiled here is shown, not edited.
     public static bool IsGenerated(string path) => path.StartsWith(Cache + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -124,7 +125,7 @@ internal static class MetadataSource
                 known.References.IsCompleted && known.References.Result is null)
                 Projects[projectPath] = known = (stamp, Task.Run(() => SolutionLoader.ReferencePathsAsync(projectPath, solutionPath, CancellationToken.None))
                     .ContinueWith(task => task.Status == TaskStatus.RanToCompletion && task.Result is { } found
-                        ? new ProjectReferences(found.Paths, found.OutputDirectory, found.Framework, found.Version) : null,
+                        ? new ProjectReferences(found.Paths, found.OutputDirectory, found.Framework, found.Version, found.Usings) : null,
                         TaskScheduler.Default));
             return known.References;
         }
@@ -140,6 +141,11 @@ internal static class MetadataSource
     // The assemblies the project is compiled against; null when MSBuild cannot tell.
     public static async Task<IReadOnlyList<string>?> ReferencePathsAsync(string projectPath, string solutionPath) =>
         (await ReferencesOfAsync(projectPath, solutionPath))?.Paths;
+
+    // The "global using" lines of the project, which its sources do not have: the build writes them
+    // from <ImplicitUsings> and <Using>. Empty when there are none or MSBuild cannot tell.
+    public static async Task<string> GlobalUsingsAsync(string projectPath, string solutionPath) =>
+        (await ReferencesOfAsync(projectPath, solutionPath))?.Usings ?? "";
 
     // The assembly as it is on disk now: read again after it was written (built) anew. The bytes
     // are kept, not the file, so that a build can still replace it.

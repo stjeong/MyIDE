@@ -139,9 +139,28 @@ MyIDE.exe D:\work\service Go
 - `.gitignore`에 추가
 - "도구 → file-diff": 임의의 두 파일 비교
 
+## 확장
+
+편집기 명령을 .NET DLL로 추가할 수 있습니다.
+
+- `MyIDE.exe` 옆의 `MyIDE.Extensibility.dll`을 참조하는 클래스 라이브러리를 만들고, `IExtension`을 구현한 public 클래스의 `Initialize`에서 `host.AddCommand(이름, 키, 동작)`으로 명령을 등록합니다.
+- 키는 `"Ctrl+Shift+H"`처럼 한 번 누르는 것과 `"Ctrl+M, 3"`처럼 차례로 두 번 누르는 것을 쓸 수 있습니다.
+- 빌드한 DLL을 `%LOCALAPPDATA%\MyIDE\extensions\<이름>\<이름>.dll`에 두면 MyIDE가 시작할 때 로드합니다. 실행 중에는 "도구 > 확장 > 확장 다시 로드"로 다시 읽습니다.
+- 등록된 명령은 "도구 > 확장"에 키와 함께 나옵니다.
+
+```csharp
+public sealed class MyExtension : IExtension
+{
+    public void Initialize(IExtensionHost host) =>
+        host.AddCommand("Upper", "Ctrl+M, U", editor => editor.ReplaceSelection(editor.SelectedText.ToUpperInvariant()));
+}
+```
+
+확장은 MyIDE와 같은 권한으로 실행되는 코드이므로, 믿을 수 있는 DLL만 확장 폴더에 두세요.
+
 ## 설정
 
-"도구 → 설정"에서 탭 크기, 글꼴과 색, 마지막 프로젝트 자동 열기, MSBuild 서버 사용 여부, Windows 시작 시 실행(Run at startup) 등을 바꿉니다. "보기"에서 다크 테마를 켜고 끕니다.
+"도구 → 설정"에서 언어별(C#, C/C++, JSON, Python, Go, Plain Text) 탭 크기·공백 삽입·Word wrap("편집" 탭), 글꼴과 색, 마지막 프로젝트 자동 열기, MSBuild 서버 사용 여부, Windows 시작 시 실행(Run at startup) 등을 바꿉니다. "보기"에서 다크 테마를 켜고 끕니다.
 
 프로젝트별 상태는 프로젝트 디렉터리의 `.myide` 폴더에, 프로그램 전체 설정은 `%LOCALAPPDATA%\MyIDE`에 저장합니다.
 

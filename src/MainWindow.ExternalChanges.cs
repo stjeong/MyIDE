@@ -9,7 +9,8 @@ namespace MyIDE;
 // Files that are open in editors and are changed by another program: every two seconds, and when
 // MyIDE comes to the front, the time and size of each on disk are compared with what they were
 // when it was read or saved. A file that changed is read again; one with changes of its own in the
-// editor is read again only after asking, as that discards them.
+// editor is read again only after asking, as that discards them. The solution file is watched the
+// same way: when it changed, the explorer reads the solution again after asking.
 public partial class MainWindow
 {
     private bool checkingExternalChanges;
@@ -17,9 +18,17 @@ public partial class MainWindow
     private void StartExternalChangeChecks()
     {
         var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
-        timer.Tick += async (_, _) => await CheckExternalChangesAsync();
+        timer.Tick += async (_, _) =>
+        {
+            await CheckExternalChangesAsync();
+            await CheckSolutionChangeAsync();
+        };
         timer.Start();
-        Activated += async (_, _) => await CheckExternalChangesAsync();
+        Activated += async (_, _) =>
+        {
+            await CheckExternalChangesAsync();
+            await CheckSolutionChangeAsync();
+        };
         Closed += (_, _) => timer.Stop();
     }
 
@@ -34,6 +43,59 @@ public partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
             return null;
+        }
+    }
+
+    // The solution file as the explorer shows it: its time and size when it was read, or when MyIDE
+    // last wrote it itself.
+    private (DateTime Written, long Length)? solutionStamp;
+    private bool checkingSolutionChange;
+
+    private void KeepSolutionStamp()
+    {
+        if (activeSolution?.Root.PathHint is { } path)
+            solutionStamp = DiskStamp(path);
+    }
+
+    // The solution file changed by another program, or saved in an editor here: the explorer reads
+    // the solution again if the user says so. Asked once for a change.
+    private async Task CheckSolutionChangeAsync()
+    {
+        if (checkingSolutionChange || closing || renaming || solutionLoad is not null || projectOperation is not null ||
+            debugger is not null || activeSolution is not { Root.PathHint: { } path } solution)
+            return;
+        checkingSolutionChange = true;
+        try
+        {
+            var stamp = await Task.Run(() => DiskStamp(path));
+            // Gone, as while another program writes it anew: looked at again when it is back.
+            if (stamp is null || stamp == solutionStamp || closing || !ReferenceEquals(activeSolution, solution) ||
+                renaming || solutionLoad is not null || projectOperation is not null || debugger is not null)
+                return;
+            if (solutionStamp is null)
+            {
+                solutionStamp = stamp;
+                return;
+            }
+            // Asked when MyIDE is in front and no other dialog is; until then the change waits.
+            if (ComponentDispatcher.IsThreadModal || !Application.Current.Windows.OfType<Window>().Any(window => window.IsActive))
+                return;
+            solutionStamp = stamp;
+            var name = Path.GetFileName(path);
+            if (ThemedQuestion.Ask(this, "솔루션 파일이 변경됨",
+                    $"{name} 파일이 변경됐습니다. 솔루션 탐색기를 새로 고칠까요?",
+                    $"{path}\n\n\"예\"를 고르면 솔루션을 다시 읽습니다. \"아니요\"를 고르면 솔루션 탐색기를 지금 그대로 둡니다.") != true)
+            {
+                Status.Text = $"{name} · 변경됐지만 솔루션 탐색기는 그대로 둡니다.";
+                return;
+            }
+            if (closing || !ReferenceEquals(activeSolution, solution) || solutionLoad is not null)
+                return;
+            await LoadSolutionAsync(path);
+        }
+        finally
+        {
+            checkingSolutionChange = false;
         }
     }
 

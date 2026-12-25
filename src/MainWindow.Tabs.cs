@@ -330,7 +330,7 @@ public partial class MainWindow
         var pane = CreateTextEditor(dump);
         pane.IsReadOnly = true;
         pane.Tag = new HexDumpTag();
-        AttachEditorKeys(pane, document.Path);
+        AttachEditorKeys(pane, document.Path, code: false);
         document.Editor.Visibility = Visibility.Collapsed;
         if (document.ProjectPicker?.Parent is Border bar)
             bar.Visibility = Visibility.Collapsed;

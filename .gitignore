@@ -8,3 +8,4 @@ requirements.txt
 .claude.conv.*
 ~syncthing~*
 *_wpftmp.csproj
+samples/

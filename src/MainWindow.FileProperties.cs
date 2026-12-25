@@ -29,7 +29,24 @@ public partial class MainWindow
         node is { IsFolder: false, PathHint: not null, SolutionEntryId: null, SourceProject.Path: { } project } &&
         Path.GetExtension(project).EndsWith("proj", StringComparison.OrdinalIgnoreCase);
 
-    private async void ShowFileProperties(ExplorerNode node)
+    // With the "Properties" tab in front, it shows what is selected in the explorer: the properties
+    // of a file of a project, and nothing for anything else.
+    private void FollowSelectionInProperties(ExplorerNode? node)
+    {
+        if (closing || PropertiesTab.IsChecked != true)
+            return;
+        node = node?.Original ?? node;
+        if (node is not null && HasFileProperties(node))
+        {
+            ShowFileProperties(node, quiet: true);
+            return;
+        }
+        filePropertiesShown++;
+        FilePropertiesPane.Content = null;
+        ShowLowerPane();
+    }
+
+    private async void ShowFileProperties(ExplorerNode node, bool quiet = false)
     {
         if (!HasFileProperties(node))
             return;
@@ -49,9 +66,13 @@ public partial class MainWindow
             return;
 
         FilePropertiesPane.Content = BuildFileProperties(item);
+        // Following the selection, the tab may have been left meanwhile, and the status bar is not written over.
+        if (quiet && PropertiesTab.IsChecked != true)
+            return;
         PropertiesTab.IsChecked = true;
         ShowLowerPane();
-        Status.Text = $"{node.Name} · 속성";
+        if (!quiet)
+            Status.Text = $"{node.Name} · 속성";
     }
 
     private void CloseFileProperties()

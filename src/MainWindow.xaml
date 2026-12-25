@@ -81,6 +81,9 @@
             </MenuItem>
             <MenuItem Header="도구">
                 <MenuItem Header="file-diff" Click="ShowFileDiff"/>
+                <MenuItem Header="확장" SubmenuOpened="FillExtensionsMenu">
+                    <MenuItem Header="설치된 확장이 없습니다." IsEnabled="False"/>
+                </MenuItem>
                 <MenuItem Header="설정" Click="ShowSettings"/>
             </MenuItem>
             <MenuItem Header="도움말">
@@ -986,7 +989,7 @@
                         </DockPanel>
                         <TextBlock x:Name="PropertiesHint" Visibility="Collapsed" Margin="12" TextWrapping="Wrap"
                                    Foreground="{DynamicResource BrushB8C0CF}"
-                                   Text="표시할 속성이 없습니다. 솔루션 탐색기에서 프로젝트에 속한 파일의 오른쪽 클릭 메뉴에서 &quot;속성&quot;을 실행하세요."/>
+                                   Text="표시할 속성이 없습니다. 솔루션 탐색기에서 프로젝트에 속한 파일을 선택하세요."/>
                         <ContentControl x:Name="FilePropertiesPane" Visibility="Collapsed"
                                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                         <!-- The commit chosen in a "Git Repository" tab: its message and the files it changed. -->

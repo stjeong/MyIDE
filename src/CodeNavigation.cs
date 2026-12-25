@@ -29,20 +29,23 @@ internal static class CodeNavigation
     // a build has just written is what is looked at.
     public static async Task<Result> FindAsync(string path, string text, int offset, IReadOnlyList<SourceFile> project,
         IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, Func<Task<IReadOnlyList<string>?>>? references,
-        CancellationToken token)
+        CancellationToken token, Func<Task<string>>? usings = null)
     {
         symbols = [.. symbols];
-        var first = await Task.Run(() => Find(path, text, offset, project, others, symbols, null, token), token);
+        var first = await Task.Run(() => Find(path, text, offset, project, others, symbols, null, null, token), token);
         if (first.Final || references is null || await references().WaitAsync(token) is not { Count: > 0 } paths)
             return first.Result;
-        var second = await Task.Run(() => Find(path, text, offset, project, others, symbols, paths, token), token);
+        // With the namespaces the build adds to every file: a name of one of them is not known without.
+        var global = usings is null ? null : await usings().WaitAsync(token);
+        var second = await Task.Run(() => Find(path, text, offset, project, others, symbols, paths, global, token), token);
         // References that could not tell more (a project that is not restored) leave the first answer.
         return second.Final || first.Result.External is null ? second.Result : first.Result;
     }
 
     // Final: the symbol was found in the sources, or there is no name; other assemblies cannot change it.
     private static (Result Result, bool Final) Find(string path, string text, int offset, IReadOnlyList<SourceFile> project,
-        IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, IReadOnlyList<string>? references, CancellationToken token)
+        IReadOnlyList<SourceFile> others, IEnumerable<string> symbols, IReadOnlyList<string>? references, string? usings,
+        CancellationToken token)
     {
         var options = CSharpEditorSupport.CreateParseOptions(symbols);
         var current = CSharpSyntaxTree.ParseText(text, options, path, cancellationToken: token);
@@ -57,6 +60,8 @@ internal static class CodeNavigation
         var metadata = references?.Select(MetadataSource.ReferenceTo).OfType<MetadataReference>().ToArray();
         var trees = project.Where(file => !Same(file.Path, path))
             .Select(file => Parse(file, options, token)).OfType<SyntaxTree>().Append(current).ToArray();
+        if (usings is { Length: > 0 })
+            trees = [.. trees, CSharpSyntaxTree.ParseText(usings, options, cancellationToken: token)];
         var compilation = CSharpCompilation.Create("Navigation", trees,
             metadata is { Length: > 0 } ? metadata : CSharpEditorSupport.MetadataReferences,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true));

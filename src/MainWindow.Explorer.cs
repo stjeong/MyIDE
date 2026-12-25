@@ -157,6 +157,7 @@ public partial class MainWindow
     {
         if (e.NewValue is ExplorerNode node && node != workspaceRoot)
             pendingSelection = null;
+        FollowSelectionInProperties(e.NewValue as ExplorerNode);
     }
 
     private bool RestoreExplorerSelection(bool focus)

@@ -772,7 +772,8 @@ internal static partial class SolutionLoader
 
     // The assemblies a project is compiled against, as MSBuild resolves them, with where its
     // program is put and the framework it is for; null when MSBuild cannot tell.
-    internal static async Task<(IReadOnlyList<string> Paths, string? OutputDirectory, string Framework, string Version)?> ReferencePathsAsync(
+    // Usings: the "global using" lines the build writes for the project (<ImplicitUsings>, <Using>), as source.
+    internal static async Task<(IReadOnlyList<string> Paths, string? OutputDirectory, string Framework, string Version, string Usings)?> ReferencePathsAsync(
         string projectPath, string solutionPath, CancellationToken token)
     {
         try
@@ -783,7 +784,7 @@ internal static partial class SolutionLoader
             {
                 using var document = await EvaluateAsync(projectPath, solutionPath, framework, tools, token, null,
                     "TargetFrameworks,TargetFramework,TargetFrameworkIdentifier,TargetFrameworkVersion,TargetPath",
-                    ["-getItem:ReferencePath", "-target:ResolveAssemblyReferences"]);
+                    ["-getItem:ReferencePath,Using", "-target:ResolveAssemblyReferences"]);
                 var properties = document.RootElement.GetProperty("Properties");
                 string Text(string name) => properties.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
                 // Of several frameworks the first is taken, as for running.
@@ -797,8 +798,24 @@ internal static partial class SolutionLoader
                     ? list.EnumerateArray().Select(item => item.TryGetProperty("FullPath", out var path) ? path.GetString() : null)
                         .OfType<string>().ToArray()
                     : [];
+                var usings = new System.Text.StringBuilder();
+                if (items.ValueKind == JsonValueKind.Object && items.TryGetProperty("Using", out var named))
+                {
+                    foreach (var item in named.EnumerateArray())
+                    {
+                        string Of(string name) => item.TryGetProperty(name, out var value) ? value.GetString()?.Trim() ?? "" : "";
+                        if (Of("Identity") is not { Length: > 0 } space)
+                            continue;
+                        usings.Append("global using ");
+                        if (Of("Static").Equals("true", StringComparison.OrdinalIgnoreCase))
+                            usings.Append("static ");
+                        if (Of("Alias") is { Length: > 0 } alias)
+                            usings.Append(alias).Append(" = ");
+                        usings.Append("global::").Append(space).Append(";\n");
+                    }
+                }
                 return (paths, Text("TargetPath") is { Length: > 0 } target ? Path.GetDirectoryName(target) : null,
-                    Text("TargetFrameworkIdentifier"), Text("TargetFrameworkVersion"));
+                    Text("TargetFrameworkIdentifier"), Text("TargetFrameworkVersion"), usings.ToString());
             }
             return null;
         }

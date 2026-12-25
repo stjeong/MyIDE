@@ -69,6 +69,7 @@ public partial class MainWindow : Window
         DpiChanged += (_, _) => InvalidateDpiLayout();
         Loaded += OpenStartupSolution;
         Loaded += (_, _) => StartUpdateChecks();
+        Loaded += (_, _) => LoadExtensions(report: false);
         Loaded += (_, _) => StartExternalChangeChecks();
         // What the status bar tells of that failed is kept in the log, and so is what nobody handled.
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock))
@@ -132,14 +133,15 @@ public partial class MainWindow : Window
     private void ShowSettings(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsWindow(settings.OpenLastSolutionOnStartup, settings.DarkTheme, SyntaxColors(),
-            settings.TabSize, settings.InsertSpaces) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts };
+            EditorLanguages.Resolve(settings), settings.EditorPaddingLeft, settings.EditorPaddingRight) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts };
         if (dialog.ShowDialog() != true)
             return;
 
         var colors = dialog.Colors;
         var updated = settings with
         {
-            OpenLastSolutionOnStartup = dialog.OpenLastSolution, TabSize = dialog.TabSize, InsertSpaces = dialog.InsertSpaces,
+            OpenLastSolutionOnStartup = dialog.OpenLastSolution, Languages = dialog.Languages,
+            EditorPaddingLeft = dialog.PaddingLeft, EditorPaddingRight = dialog.PaddingRight,
             UseMsBuildServer = dialog.UseMsBuildServer, TrackActiveItem = dialog.TrackActiveItem,
             AllowXsltScripts = dialog.AllowXsltScripts
         };
@@ -158,11 +160,10 @@ public partial class MainWindow : Window
         }
     }
 
-    // Every editor shares one set of options, so a change here reaches the editors that are open too.
+    // The editors of a language share one set of options, so a change here reaches those that are open too.
     private void ApplyTabSettings()
     {
-        EditorOptions.IndentationSize = Math.Clamp(settings.TabSize, 1, SettingsWindow.MaxTabSize);
-        EditorOptions.ConvertTabsToSpaces = settings.InsertSpaces;
+        EditorLanguages.Apply(settings);
         ProjectBuild.UseMsBuildServer = settings.UseMsBuildServer;
     }
 
@@ -331,6 +332,8 @@ public partial class MainWindow : Window
         {
             // What the .gitignore files leave out is not shown in the tree either.
             var ignore = new GitIgnore(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            // Taken before the file is read: a change made while it loads is noticed afterwards.
+            var written = DiskStamp(path);
             var solution = await Task.Run(async () =>
             {
                 var read = await SolutionLoader.ReadSolutionAsync(path, token);
@@ -371,6 +374,7 @@ public partial class MainWindow : Window
             InitializeWorkspaceTree(solution.Root, savedState);
             WindowPlacement.Restore(solution.Root.PathHint!, this);
             activeSolution = solution;
+            solutionStamp = StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(path), solution.Root.PathHint) ? written : DiskStamp(solution.Root.PathHint!);
             editorsNotRestored = solution.Root.PathHint;
             LoadStartupProject();
             UpdateExplorerName();

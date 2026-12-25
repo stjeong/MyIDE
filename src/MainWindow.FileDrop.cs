@@ -71,9 +71,25 @@ public partial class MainWindow
         if (closing || e.Data.GetData(DataFormats.FileDrop) is not string[] paths)
             return;
         Activate();
+        // A solution among them is opened as "솔루션 열기" does, the first one if there are more. After
+        // the drop is over: it may ask a question, and the program the files came from waits for the drop.
+        if (paths.FirstOrDefault(path => Path.GetExtension(path).Equals(".sln", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(path)) is { } solution)
+        {
+            paths = paths.Where(path => !Path.GetExtension(path).Equals(".sln", StringComparison.OrdinalIgnoreCase)).ToArray();
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            if (closing)
+                return;
+            if (renaming)
+                Status.Text = "이름을 바꾸는 동안에는 솔루션을 열 수 없습니다.";
+            else
+                await OpenRequestedAsync(solution);
+        }
         var skipped = 0;
         foreach (var path in paths)
         {
+            if (closing)
+                return;
             if (File.Exists(path))
                 await OpenEditorAsync(path, null);
             else

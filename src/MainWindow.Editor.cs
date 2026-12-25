@@ -178,7 +178,7 @@ public partial class MainWindow
 
     private TabItem CreateEditor(string path, EditorFile file)
     {
-        var editor = CreateTextEditor(file.Text);
+        var editor = CreateTextEditor(file.Text, path, wrap: true);
         WatchOnHover(editor);
         var csharp = Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase)
             ? new CSharpEditorSupport(editor, path) : null;
@@ -312,8 +312,6 @@ public partial class MainWindow
             CommandManager.InvalidateRequerySuggested();
         });
 
-    private static readonly ICSharpCode.AvalonEdit.TextEditorOptions EditorOptions = new() { ConvertTabsToSpaces = true };
-
     // For the edit button of a diff: opens the file in an editor tab with the caret at the same place.
     private Action<int, int> EditAt(string path) => async (line, column) =>
     {
@@ -324,15 +322,19 @@ public partial class MainWindow
         Reveal(tab.Editor, target.Offset + Math.Clamp(column - 1, 0, target.Length), 0);
     };
 
-    private static TextEditor CreateTextEditor(string text)
+    // path: the file, for the tab settings of its language. wrap: also its word wrap, which the
+    // panes of a comparison do without, as their lines stand side by side.
+    private static TextEditor CreateTextEditor(string text, string? path = null, bool wrap = false)
     {
         var editor = new TextEditor
         {
-            Options = EditorOptions,
+            Options = EditorLanguages.OptionsOf(path),
             Text = text,
             FontFamily = new FontFamily("Consolas"),
             FontSize = 14,
             ShowLineNumbers = true,
+            // Above the first line, so that it does not touch the tabs.
+            Padding = new Thickness(0, 6, 0, 0),
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             IsModified = false
@@ -342,8 +344,15 @@ public partial class MainWindow
         editor.SetResourceReference(TextEditor.LineNumbersForegroundProperty, "Brush9EAEC2");
         editor.TextArea.TextView.SetResourceReference(ICSharpCode.AvalonEdit.Rendering.TextView.LinkTextForegroundBrushProperty,
             "BrushSyntaxUrl");
+        // The line right of the line numbers stands 6px further from them than AvalonEdit puts it.
+        foreach (var line in editor.TextArea.LeftMargins.OfType<System.Windows.Shapes.Line>())
+            line.Margin = new Thickness(line.Margin.Left + 6, line.Margin.Top, line.Margin.Right, line.Margin.Bottom);
         TextSelectionRenderer.Attach(editor);
         SelectionMatches.Attach(editor);
+        if (wrap)
+            EditorLanguages.ApplyWordWrap(editor, path);
+        else
+            EditorLanguages.SetPadding(editor);
         return editor;
     }
 
@@ -434,7 +443,7 @@ public partial class MainWindow
                 {
                     var editor = CreateTextEditor(text);
                     editor.IsReadOnly = true;
-                    AttachEditorKeys(editor, path);
+                    AttachEditorKeys(editor, path, code: false);
                     return editor;
                 }
             }

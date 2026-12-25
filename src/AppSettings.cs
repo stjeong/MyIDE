@@ -6,7 +6,13 @@ namespace MyIDE;
 
 internal sealed record AppSettings(bool OpenLastSolutionOnStartup = false, bool DarkTheme = true,
     Dictionary<string, string>? DarkColors = null, Dictionary<string, string>? LightColors = null,
-    int TabSize = 4, bool InsertSpaces = true, bool ShowProjectProblems = true, bool ShowErrorProblems = true, bool ShowWarningProblems = true, bool UseMsBuildServer = false, bool TrackActiveItem = true,
+    // What was kept before the editor settings were by language; read only when Languages is absent.
+    int TabSize = 4, bool InsertSpaces = true,
+    // "편집": tab size, spaces or tabs, and word wrap by language (EditorLanguages.Names).
+    Dictionary<string, LanguageSettings>? Languages = null,
+    // "편집": the space left and right of the text of an editor, in pixels.
+    int EditorPaddingLeft = 6, int EditorPaddingRight = 6,
+    bool ShowProjectProblems = true, bool ShowErrorProblems = true, bool ShowWarningProblems = true, bool UseMsBuildServer = false, bool TrackActiveItem = true,
     // "확장": whether the scripts of a style sheet (msxsl:script) may run when XmlCodeGenerator transforms.
     bool AllowXsltScripts = false,
     // "Light", "Dark", or "Default" (also when absent): DeskInfo's "다크 테마" decides, and DarkTheme holds what it last said.
