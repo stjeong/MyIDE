@@ -60,6 +60,8 @@ internal static class Theme
         new("Number", "숫자 리터럴", "B5CEA8", "098658"),
         new("Url", "HTTP 주소 문자열", "4FC1FF", "0066CC"),
         new("Comment", "주석", "82A87F", "008000"),
+        new("DocTag", "문서 주석의 see 태그", "9AA5B4", "7A7A7A"),
+        new("DocCref", "see 태그의 cref 값", "6FD0E8", "1F6F9F"),
         new("AttributeName", "특성(Attribute) 이름", "66D4BF", "007A7A"),
         new("Directive", "전처리기 지시문", "BEA1ED", "7A3E9D"),
         new("Disabled", "비활성 코드", "8D96A5", "808080")
@@ -71,6 +73,8 @@ internal static class Theme
     public static Brush Number { get; private set; } = Brushes.Transparent;
     public static Brush Url { get; private set; } = Brushes.Transparent;
     public static Brush Comment { get; private set; } = Brushes.Transparent;
+    public static Brush DocTag { get; private set; } = Brushes.Transparent;
+    public static Brush DocCref { get; private set; } = Brushes.Transparent;
     public static Brush Directive { get; private set; } = Brushes.Transparent;
     public static Brush Disabled { get; private set; } = Brushes.Transparent;
     public static Brush DiffRemovedRow { get; private set; } = Brushes.Transparent;
@@ -117,6 +121,8 @@ internal static class Theme
         Number = Syntax("Number");
         Url = Syntax("Url");
         Comment = Syntax("Comment");
+        DocTag = Syntax("DocTag");
+        DocCref = Syntax("DocCref");
         Directive = Syntax("Directive");
         Disabled = Syntax("Disabled");
         DiffRemovedRow = (Brush)resources["BrushDiffRemovedRow"];

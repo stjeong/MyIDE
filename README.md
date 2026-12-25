@@ -67,7 +67,7 @@ MyIDE.exe D:\work\service Go
 - 줄·열 등을 보여 주는 상태 표시줄
 - 탭 분리(Float), 탭별 HEX 덤프 보기
 - 찾기(Ctrl+F), 파일에서 찾기·바꾸기(Ctrl+Shift+F), F3로 다음 찾기
-- **F12 정의로 이동**: C#은 의미 분석, C++·Python·Go는 이름 기준
+- **F12 정의로 이동**: C#은 의미 분석, C++·Python·Go는 이름 기준. 문서 주석의 `<see cref="…"/>`는 다른 색으로 표시하고, `cref` 값에서도 F12가 동작
 - **Shift+F12 참조 찾기**: C#은 같은 이름의 다른 멤버를 구분, Python과 Go는 이름 기준
 - **참조 수 표시 (C#)**: 타입·메서드·생성자·속성 선언 위에 `N references`를 표시합니다. 클릭하면 참조 목록 팝업이 뜨고, "Dock Popup" 버튼으로 별도 창으로 유지할 수 있습니다. 계산은 백그라운드에서 하고 결과는 파일 해시와 함께 보관해 재사용합니다.
 
@@ -146,6 +146,7 @@ MyIDE.exe D:\work\service Go
 - `MyIDE.exe` 옆의 `MyIDE.Extensibility.dll`을 참조하는 클래스 라이브러리를 만들고, `IExtension`을 구현한 public 클래스의 `Initialize`에서 `host.AddCommand(이름, 키, 동작)`으로 명령을 등록합니다.
 - 키는 `"Ctrl+Shift+H"`처럼 한 번 누르는 것과 `"Ctrl+M, 3"`처럼 차례로 두 번 누르는 것을 쓸 수 있습니다.
 - 빌드한 DLL을 `%LOCALAPPDATA%\MyIDE\extensions\<이름>\<이름>.dll`에 두면 MyIDE가 시작할 때 로드합니다. 실행 중에는 "도구 > 확장 > 확장 다시 로드"로 다시 읽습니다.
+- "도구 > 확장 > 확장 관리…"에서 설치된 확장의 이름·버전·경로를 보고, "추가…"로 DLL을 골라 설치하거나 "삭제"로 지웁니다. 이름을 누르면 설치된 폴더가 열립니다.
 - 등록된 명령은 "도구 > 확장"에 키와 함께 나옵니다.
 
 ```csharp
@@ -155,6 +156,8 @@ public sealed class MyExtension : IExtension
         host.AddCommand("Upper", "Ctrl+M, U", editor => editor.ReplaceSelection(editor.SelectedText.ToUpperInvariant()));
 }
 ```
+
+클래스에 `[ExtensionFiles("txt", "md")]`를 붙이면 그 확장자의 파일을 편집할 때만 명령이 활성화되고 키가 동작합니다. `"*"`이거나 붙이지 않으면 모든 파일에서 동작합니다.
 
 확장은 MyIDE와 같은 권한으로 실행되는 코드이므로, 믿을 수 있는 DLL만 확장 폴더에 두세요.
 

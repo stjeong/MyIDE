@@ -328,11 +328,37 @@ internal sealed class CSharpEditorSupport : IDisposable
                 };
                 if (brush is not null)
                     ApplyColor(trivia.Span, span, brush);
+                if (trivia.HasStructure && trivia.GetStructure() is DocumentationCommentTriviaSyntax documentation)
+                    ColorizeSeeTags(documentation, span);
             }
 
             // Last, so an address keeps its color inside a string or a comment.
             foreach (System.Text.RegularExpressions.Match address in Address.Matches(current.GetText(line)))
                 ApplyColor(new TextSpan(line.Offset + address.Index, address.Length), span, Theme.Url);
+        }
+
+        // "<see cref="Name"/>" in a documentation comment: the tag in a color of its own, and the
+        // name in another, as it is a symbol of the code that F12 goes to.
+        private void ColorizeSeeTags(DocumentationCommentTriviaSyntax documentation, TextSpan line)
+        {
+            foreach (var node in documentation.DescendantNodes(line))
+            {
+                var (name, attributes) = node switch
+                {
+                    XmlEmptyElementSyntax empty => (empty.Name, empty.Attributes),
+                    XmlElementStartTagSyntax start => (start.Name, start.Attributes),
+                    XmlElementEndTagSyntax end => (end.Name, default),
+                    _ => (null, default)
+                };
+                if (name?.LocalName.ValueText is not ("see" or "seealso"))
+                    continue;
+
+                // Line by line: a tag over several lines has the "///" of the next line inside.
+                foreach (var token in node.DescendantTokens(line))
+                    ApplyColor(token.Span, line, Theme.DocTag);
+                foreach (var cref in attributes.OfType<XmlCrefAttributeSyntax>())
+                    ApplyColor(cref.Cref.Span, line, Theme.DocCref);
+            }
         }
 
         private void ApplyColor(TextSpan source, TextSpan line, Brush brush)

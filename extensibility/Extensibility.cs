@@ -12,6 +12,20 @@ namespace MyIDE.Extensibility
         void Initialize(IExtensionHost host);
     }
 
+    /// <summary>
+    /// On the class of an extension: the files its commands are for, by extension without the
+    /// period, as in [ExtensionFiles("txt", "md")]. "*" is every file, which is also what an
+    /// extension without the attribute gets. In an editor of another file the commands are
+    /// disabled in the menu and their keys are left to the editor.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = true)]
+    public sealed class ExtensionFilesAttribute : Attribute
+    {
+        public ExtensionFilesAttribute(params string[] extensions) => Extensions = extensions ?? new string[0];
+
+        public string[] Extensions { get; }
+    }
+
     public interface IExtensionHost
     {
         /// <summary>

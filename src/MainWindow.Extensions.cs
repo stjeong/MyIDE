@@ -34,15 +34,23 @@ public partial class MainWindow
         var menu = (MenuItem)sender;
         menu.Items.Clear();
         var editor = ActiveExtensionEditor();
+        var path = editor is null ? null : ExtensionPathOf(editor);
         foreach (var group in Extensions.Commands.GroupBy(command => command.Extension))
         {
             var parent = new MenuItem { Header = group.Key.Replace("_", "__") };
             foreach (var command in group)
             {
-                var item = new MenuItem { Header = command.Name.Replace("_", "__"), InputGestureText = command.Keys, IsEnabled = editor is not null };
+                // Only in an editor of a file the extension is for.
+                var item = new MenuItem
+                {
+                    Header = command.Name.Replace("_", "__"), InputGestureText = command.Keys,
+                    IsEnabled = editor is not null && command.AppliesTo(path),
+                    ToolTip = command.Files is null ? null : $"{command.FilesText} 파일을 편집할 때만 쓸 수 있습니다."
+                };
+                ToolTipService.SetShowOnDisabled(item, true);
                 item.Click += (_, _) =>
                 {
-                    if (ActiveExtensionEditor() is { } target)
+                    if (ActiveExtensionEditor() is { } target && command.AppliesTo(ExtensionPathOf(target)))
                         RunExtensionCommand(command, target);
                 };
                 parent.Items.Add(item);
@@ -57,20 +65,9 @@ public partial class MainWindow
         var reload = new MenuItem { Header = "확장 다시 로드", ToolTip = "확장 폴더의 DLL을 다시 읽습니다. 확장을 새로 빌드한 뒤에 씁니다." };
         reload.Click += (_, _) => LoadExtensions(report: true);
         menu.Items.Add(reload);
-        var folder = new MenuItem { Header = "확장 폴더 열기", ToolTip = Extensions.Directory };
-        folder.Click += (_, _) =>
-        {
-            try
-            {
-                Directory.CreateDirectory(Extensions.Directory);
-                Process.Start(new ProcessStartInfo(Extensions.Directory) { UseShellExecute = true })?.Dispose();
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-            {
-                Status.Text = $"확장 폴더를 열 수 없습니다. {error.Message}";
-            }
-        };
-        menu.Items.Add(folder);
+        var manage = new MenuItem { Header = "확장 관리…", ToolTip = "설치된 확장을 보고, 추가하거나 삭제합니다." };
+        manage.Click += (_, _) => new ExtensionsWindow(() => LoadExtensions(report: true)) { Owner = this }.ShowDialog();
+        menu.Items.Add(manage);
     }
 
     // The editor that has the keyboard, else the one of the tab in front.
@@ -78,11 +75,24 @@ public partial class MainWindow
         AllTabs().Select(tab => tab.Tag).OfType<EditorTab>().FirstOrDefault(tab => tab.Editor.IsKeyboardFocusWithin)?.Editor
         ?? (EditorTabs.SelectedItem as TabItem)?.Tag switch { EditorTab tab => tab.Editor, _ => null };
 
+    // The file an editor shows; empty when it is none.
+    private string ExtensionPathOf(TextEditor editor) =>
+        AllTabs().Select(item => item.Tag).OfType<EditorTab>().FirstOrDefault(item => item.Editor == editor)?.Path
+        ?? editor.Document.FileName ?? "";
+
     // A key in an editor. True: it was a key of an extension, or the first or second of two.
     private bool HandleExtensionKey(TextEditor editor, KeyEventArgs e)
     {
         if (Extensions.Commands.Count == 0)
             return false;
+        // Only the commands for a file such as this one: the keys of the others are the editor's.
+        var path = ExtensionPathOf(editor);
+        var commands = Extensions.Commands.Where(command => command.AppliesTo(path)).ToList();
+        if (commands.Count == 0)
+        {
+            extensionChord = null;
+            return false;
+        }
         var key = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key == Key.System ? e.SystemKey : e.Key;
         if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin
             or Key.None or Key.DeadCharProcessed or Key.HangulMode or Key.HanjaMode)
@@ -94,7 +104,7 @@ public partial class MainWindow
             extensionChord = null;
             e.Handled = true;
             // The second key counts with the modifiers of the first still held, as in "Ctrl+M, Ctrl+3".
-            var found = Extensions.Commands.FirstOrDefault(command => command.First == first && command.Second is { } second &&
+            var found = commands.FirstOrDefault(command => command.First == first && command.Second is { } second &&
                 second.Key == stroke.Key && (second.Modifiers == stroke.Modifiers || second.Modifiers == ModifierKeys.None && stroke.Modifiers == first.Modifiers));
             if (key == Key.Escape)
                 Status.Text = "준비";
@@ -105,13 +115,13 @@ public partial class MainWindow
             return true;
         }
 
-        if (Extensions.Commands.FirstOrDefault(command => command.First == stroke && command.Second is null) is { } single)
+        if (commands.FirstOrDefault(command => command.First == stroke && command.Second is null) is { } single)
         {
             e.Handled = true;
             RunExtensionCommand(single, editor);
             return true;
         }
-        if (Extensions.Commands.Any(command => command.First == stroke && command.Second is not null))
+        if (commands.Any(command => command.First == stroke && command.Second is not null))
         {
             extensionChord = stroke;
             e.Handled = true;

@@ -50,11 +50,13 @@ internal static class CodeNavigation
         var options = CSharpEditorSupport.CreateParseOptions(symbols);
         var current = CSharpSyntaxTree.ParseText(text, options, path, cancellationToken: token);
         var root = current.GetRoot(token);
-        var word = root.FindToken(Math.Clamp(offset, 0, text.Length));
+        // Inside trivia too: the name in cref="…" of a documentation comment is a symbol of the code.
+        var word = root.FindToken(Math.Clamp(offset, 0, text.Length), findInsideTrivia: true);
         // A caret right behind a word still means that word.
         if (!word.IsKind(SyntaxKind.IdentifierToken) && offset > 0)
-            word = root.FindToken(offset - 1);
-        if (!word.IsKind(SyntaxKind.IdentifierToken) || word.Parent is not { } node)
+            word = root.FindToken(offset - 1, findInsideTrivia: true);
+        // The name of a tag or of an attribute of a documentation comment is not one of the code.
+        if (!word.IsKind(SyntaxKind.IdentifierToken) || word.Parent is not { } node || node is XmlNameSyntax)
             return (new Result(null, "커서 위치에 이동할 수 있는 이름이 없습니다."), true);
 
         var metadata = references?.Select(MetadataSource.ReferenceTo).OfType<MetadataReference>().ToArray();
@@ -70,6 +72,12 @@ internal static class CodeNavigation
         if (symbol is null)
         {
             var info = model.GetSymbolInfo(node, token);
+            symbol = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
+        }
+        // cref="Type.Member": the name alone may not bind where the whole reference does.
+        if (symbol is null && node.Parent is MemberCrefSyntax member)
+        {
+            var info = model.GetSymbolInfo(member, token);
             symbol = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
         }
         symbol = Normalize(symbol);
@@ -235,7 +243,7 @@ internal static class CodeNavigation
                 continue;
             SemanticModel? model = null;
             foreach (var use in tree.GetRoot(token).DescendantTokens(descendIntoTrivia: true)
-                         .Where(use => use.IsKind(SyntaxKind.IdentifierToken) && use.ValueText == name))
+                         .Where(use => use.IsKind(SyntaxKind.IdentifierToken) && use.ValueText == name && !InDocumentation(use)))
             {
                 var symbol = target is null || use.Parent is null ? null
                     : SymbolAt(model ??= compilation.GetSemanticModel(tree), use.Parent, token);
@@ -259,6 +267,11 @@ internal static class CodeNavigation
         return new References(name, target?.Kind.ToString(), found, trees.Length,
             target is null ? $"'{name}'이(가) 무엇인지 알 수 없어, 같은 이름을 모두 나열합니다." : null);
     }, token);
+
+    // A name in a documentation comment, as in cref="…": F12 goes from it to its definition, but it
+    // is not a use of the symbol, so it is neither listed nor counted as a reference.
+    private static bool InDocumentation(SyntaxToken use) =>
+        use.Parent?.FirstAncestorOrSelf<DocumentationCommentTriviaSyntax>() is not null;
 
     private static bool Matches(ISymbol symbol, ISymbol target)
     {
@@ -448,7 +461,7 @@ internal static class CodeNavigation
 
         ILookup<string, SyntaxToken> NamesOf(SyntaxTree tree) => names.TryGetValue(tree, out var found) ? found
             : names[tree] = tree.GetRoot(token).DescendantTokens(descendIntoTrivia: true)
-                .Where(use => use.IsKind(SyntaxKind.IdentifierToken)).ToLookup(use => use.ValueText);
+                .Where(use => use.IsKind(SyntaxKind.IdentifierToken) && !InDocumentation(use)).ToLookup(use => use.ValueText);
 
         // The same for a declaration as long as its name, where it is and its parameters stay.
         static string KeyOf(SyntaxNode node)
