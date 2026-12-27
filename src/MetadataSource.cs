@@ -142,10 +142,97 @@ internal static class MetadataSource
     public static async Task<IReadOnlyList<string>?> ReferencePathsAsync(string projectPath, string solutionPath) =>
         (await ReferencesOfAsync(projectPath, solutionPath))?.Paths;
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Written, bool Managed)> Managed =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    // For completion: the references, and with them the libraries that lie in the output folder
+    // under a name that is not referred to. A project whose packages are no longer where they were
+    // restored to has lost those references, but what was built with them is still there.
+    public static async Task<IReadOnlyList<string>?> CompletionPathsAsync(string projectPath, string solutionPath)
+    {
+        if (await ReferencesOfAsync(projectPath, solutionPath) is not { } references)
+            return null;
+        if (references.OutputDirectory is not { } output)
+            return references.Paths;
+        return await Task.Run(() =>
+        {
+            var paths = references.Paths.Where(File.Exists).ToList();
+            var names = paths.Select(Path.GetFileNameWithoutExtension).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // What the project itself is built to is its sources, not a library.
+            names.Add(Path.GetFileNameWithoutExtension(projectPath));
+            try
+            {
+                foreach (var library in Directory.EnumerateFiles(output, "*.dll").Order(StringComparer.OrdinalIgnoreCase))
+                {
+                    // Next to a program of the same name it is that program: another project of the solution.
+                    if (!names.Add(Path.GetFileNameWithoutExtension(library)) || File.Exists(Path.ChangeExtension(library, ".exe")))
+                        continue;
+                    var written = File.GetLastWriteTimeUtc(library);
+                    if (!Managed.TryGetValue(library, out var known) || known.Written != written)
+                        Managed[library] = known = (written, IsManaged(library));
+                    if (known.Managed)
+                        paths.Add(library);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            return (IReadOnlyList<string>)paths;
+        });
+
+        static bool IsManaged(string path)
+        {
+            try
+            {
+                System.Reflection.AssemblyName.GetAssemblyName(path);
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException)
+            {
+                return false;
+            }
+        }
+    }
+
     // The "global using" lines of the project, which its sources do not have: the build writes them
     // from <ImplicitUsings> and <Using>. Empty when there are none or MSBuild cannot tell.
     public static async Task<string> GlobalUsingsAsync(string projectPath, string solutionPath) =>
         (await ReferencesOfAsync(projectPath, solutionPath))?.Usings ?? "";
+
+    // The comments of an assembly, which are in the XML file a compiler writes beside it. The
+    // assemblies a program runs with have none: those of the reference pack of .NET are taken.
+    internal static DocumentationProvider? DocumentationOf(string assembly)
+    {
+        try
+        {
+            var beside = Path.ChangeExtension(assembly, ".xml");
+            if (File.Exists(beside))
+                return XmlDocumentationProvider.CreateFromFile(beside);
+            // …\dotnet\shared\Microsoft.NETCore.App\10.0.1\X.dll → …\dotnet\packs\Microsoft.NETCore.App.Ref\10.0.1\ref\net10.0\X.xml
+            if (Path.GetDirectoryName(assembly) is not { } home || Path.GetDirectoryName(home) is not { } framework ||
+                Path.GetDirectoryName(framework) is not { } shared || !Path.GetFileName(shared).Equals("shared", StringComparison.OrdinalIgnoreCase))
+                return null;
+            var packs = Path.Combine(Path.GetDirectoryName(shared)!, "packs", Path.GetFileName(framework) + ".Ref");
+            if (!Directory.Exists(packs))
+                return null;
+            var name = Path.GetFileName(beside);
+            // The pack of the same version, else the newest that is not newer, else any.
+            var wanted = Version.TryParse(Path.GetFileName(home).Split('-')[0], out var parsed) ? parsed : null;
+            foreach (var pack in Directory.EnumerateDirectories(packs)
+                         .Select(pack => (Path: pack, Version: Version.TryParse(Path.GetFileName(pack).Split('-')[0], out var version) ? version : new Version()))
+                         .OrderBy(pack => wanted is null || pack.Version <= wanted ? 0 : 1).ThenByDescending(pack => pack.Version))
+            {
+                var reference = Path.Combine(pack.Path, "ref");
+                if (!Directory.Exists(reference))
+                    continue;
+                foreach (var target in Directory.EnumerateDirectories(reference))
+                {
+                    if (File.Exists(Path.Combine(target, name)))
+                        return XmlDocumentationProvider.CreateFromFile(Path.Combine(target, name));
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return null;
+    }
 
     // The assembly as it is on disk now: read again after it was written (built) anew. The bytes
     // are kept, not the file, so that a build can still replace it.
@@ -161,7 +248,7 @@ internal static class MetadataSource
                 if (Images.TryGetValue(path, out var known) && known.Written == file.LastWriteTimeUtc && known.Length == file.Length)
                     return known.Reference;
             }
-            var reference = MetadataReference.CreateFromImage(File.ReadAllBytes(path), filePath: path);
+            var reference = MetadataReference.CreateFromImage(File.ReadAllBytes(path), documentation: DocumentationOf(path), filePath: path);
             lock (Images)
                 Images[path] = (file.LastWriteTimeUtc, file.Length, reference);
             return reference;

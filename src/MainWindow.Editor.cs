@@ -176,10 +176,31 @@ public partial class MainWindow
 
     private TabItem? FindEditorTab(string path) => FindEditor(path) is { Content: not DiffView } tab ? tab : null;
 
+    // What completion in a C# file needs to know of its project: its other files, as the open
+    // editors have them, and how to ask for its references.
+    private CSharpEditorSupport.ProjectContext? CompletionContextOf(TextEditor editor, string path)
+    {
+        if (ProjectOf(editor, path) is not { } project)
+            return null;
+        var open = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var tab in AllTabs().Select(tab => tab.Tag).OfType<EditorTab>().Where(tab => IsCSharp(tab.Path) && tab.Editor != editor))
+            open.TryAdd(tab.Path, tab.Editor.Text);
+        var sources = SolutionFiles().Where(file => IsCSharp(file.Path))
+            .ToLookup(file => file.Project == project,
+                file => new CodeNavigation.SourceFile(file.Path, open.GetValueOrDefault(file.Path)));
+        var files = sources[true].ToArray();
+        var home = activeSolution?.Root.PathHint ?? project.Path;
+        return new CSharpEditorSupport.ProjectContext(files,
+            () => MetadataSource.CompletionPathsAsync(project.Path, home),
+            () => MetadataSource.GlobalUsingsAsync(project.Path, home), sources[false].ToArray());
+    }
+
     private TabItem CreateEditor(string path, EditorFile file)
     {
         var editor = CreateTextEditor(file.Text, path, wrap: true);
         WatchOnHover(editor);
+        CSharpEditorSupport.ProjectContextOf ??= CompletionContextOf;
+        CSharpEditorSupport.HoverSuppressed ??= () => debugger is { IsStopped: true };
         var csharp = Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase)
             ? new CSharpEditorSupport(editor, path) : null;
         if (csharp is not null)

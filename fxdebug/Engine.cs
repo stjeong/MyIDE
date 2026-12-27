@@ -233,6 +233,8 @@ namespace FxDebug
                 var information = (ProcessInformation)Marshal.PtrToStructure(informationMemory, typeof(ProcessInformation));
                 CloseHandle(information.thread);
                 CloseHandle(information.process);
+                // The window of a console program stays after the program has ended.
+                ConsoleHold.Start(information.processId, program);
             }
             finally
             {
@@ -411,6 +413,7 @@ namespace FxDebug
             var target = process;
             if (target == null || exited)
                 return;
+            ConsoleHold.Stop();
             try
             {
                 if (running)
@@ -1104,6 +1107,8 @@ namespace FxDebug
         void ICorDebugManagedCallback.CreateAppDomain(ICorDebugProcess pProcess, ICorDebugAppDomain pAppDomain)
         {
             pAppDomain.Attach();
+            // The program has its console by now; none of its own code has run yet.
+            ConsoleHold.WaitJoined(3000);
             pProcess.Continue(0);
         }
 

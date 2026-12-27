@@ -15,10 +15,13 @@ public partial class NewProjectWindow : Window
     }
     private readonly string baseDirectory;
     // The folder each page proposes from its name, until the user writes another.
-    private string automaticDirectory = "", automaticCppDirectory = "";
+    private string automaticDirectory = "", automaticCppDirectory = "", automaticFolderDirectory = "";
     private bool creating, dotNetReady;
     private int frameworkRequest;
+    // The solution file made, or the folder of a project that has none.
     public string? SolutionPath { get; private set; }
+    // The language of the folder project made; null: a solution was.
+    internal FolderProjectType? FolderType { get; private set; }
 
     // baseDirectory: where the folder of the project is proposed in; the documents folder when null.
     public NewProjectWindow(string? baseDirectory = null)
@@ -26,11 +29,13 @@ public partial class NewProjectWindow : Window
         this.baseDirectory = baseDirectory is not null && Directory.Exists(baseDirectory)
             ? baseDirectory : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         InitializeComponent();
+        WebLinks.Attach(Feedback);
         ProjectName.Text = "MyProject";
         CppStandardPicker.ItemsSource = NewCppProject.Standards;
         CppStandardPicker.SelectedItem = NewCppProject.Standards.First(standard => standard.Label == "C++20");
         ShowCppKinds();
         CppName.Text = "MyProject";
+        FolderName.Text = "MyProject";
         Loaded += LoadTemplates;
         Closing += (_, e) => e.Cancel = creating;
         DpiChanged += (_, _) => InvalidateMeasure();
@@ -98,16 +103,25 @@ public partial class NewProjectWindow : Window
 
     private bool OnCppPage => CppTab?.IsChecked == true;
 
-    // A C++ project needs nothing loaded; a .NET one the templates and their versions.
-    private void UpdateCreateButton() => CreateButton.IsEnabled = !creating && (OnCppPage || dotNetReady);
+    // The pages of the languages whose project is a folder rather than a solution.
+    private FolderProjectType? FolderPage => PythonTab?.IsChecked == true ? FolderProjectType.Python
+        : GoTab?.IsChecked == true ? FolderProjectType.Go : null;
+
+    // Only a .NET project needs something loaded: the templates and their versions.
+    private void UpdateCreateButton() => CreateButton.IsEnabled = !creating && (OnCppPage || FolderPage is not null || dotNetReady);
 
     private void SwitchTab(object sender, RoutedEventArgs e)
     {
         // The first Checked event arrives while the XAML is still loading.
-        if (CppOptions is null || Options is null)
+        if (CppOptions is null || Options is null || FolderOptions is null)
             return;
+        var folder = FolderPage;
         CppOptions.Visibility = OnCppPage ? Visibility.Visible : Visibility.Collapsed;
-        Options.Visibility = OnCppPage ? Visibility.Collapsed : Visibility.Visible;
+        FolderOptions.Visibility = folder is not null ? Visibility.Visible : Visibility.Collapsed;
+        Options.Visibility = OnCppPage || folder is not null ? Visibility.Collapsed : Visibility.Visible;
+        FolderNote.Text = folder == FolderProjectType.Go
+            ? "솔루션 없이 폴더로 만듭니다: go.mod와 main.go가 들어갑니다."
+            : "솔루션 없이 폴더로 만듭니다: main.py가 들어갑니다.";
         UpdateCreateButton();
     }
 
@@ -130,8 +144,10 @@ public partial class NewProjectWindow : Window
     private void ProjectNameChanged(object sender, TextChangedEventArgs e)
     {
         var cpp = sender == CppName;
-        var directory = cpp ? CppDirectory : ProjectDirectory;
-        if (directory is null || directory.Text != (cpp ? automaticCppDirectory : automaticDirectory))
+        var ofFolder = sender == FolderName;
+        var directory = cpp ? CppDirectory : ofFolder ? FolderDirectory : ProjectDirectory;
+        if (directory is null ||
+            directory.Text != (cpp ? automaticCppDirectory : ofFolder ? automaticFolderDirectory : automaticDirectory))
             return;
 
         var name = ((TextBox)sender).Text.Trim();
@@ -139,6 +155,8 @@ public partial class NewProjectWindow : Window
         var proposed = Path.Combine(baseDirectory, folder);
         if (cpp)
             automaticCppDirectory = proposed;
+        else if (ofFolder)
+            automaticFolderDirectory = proposed;
         else
             automaticDirectory = proposed;
         directory.Text = proposed;
@@ -146,7 +164,7 @@ public partial class NewProjectWindow : Window
 
     private void Browse(object sender, RoutedEventArgs e)
     {
-        var directory = OnCppPage ? CppDirectory : ProjectDirectory;
+        var directory = OnCppPage ? CppDirectory : FolderPage is not null ? FolderDirectory : ProjectDirectory;
         var dialog = new OpenFolderDialog { Title = "프로젝트 폴더 선택" };
         if (Directory.Exists(directory.Text))
             dialog.InitialDirectory = directory.Text;
@@ -158,16 +176,22 @@ public partial class NewProjectWindow : Window
     {
         var cpp = OnCppPage;
         var template = TemplatePicker.SelectedItem as ProjectTemplate;
-        if (creating || !cpp && template is null)
+        var folder = FolderPage;
+        if (creating || !cpp && folder is null && template is null)
             return;
 
         creating = true;
-        Options.IsEnabled = CppOptions.IsEnabled = DotNetTab.IsEnabled = CppTab.IsEnabled = false;
+        EnablePages(false);
         CreateButton.IsEnabled = CancelButton.IsEnabled = false;
-        Feedback.Text = "프로젝트와 솔루션을 만드는 중…";
+        Feedback.Text = folder is not null ? "프로젝트 폴더를 만드는 중…" : "프로젝트와 솔루션을 만드는 중…";
         try
         {
-            if (cpp)
+            if (folder is { } type)
+            {
+                SolutionPath = await NewFolderProject.CreateAsync(type, FolderName.Text, FolderDirectory.Text.Trim());
+                FolderType = type;
+            }
+            else if (cpp)
             {
                 SolutionPath = await NewCppProject.CreateAsync(
                     LinuxPlatform.IsChecked == true ? CppPlatform.Linux : CppPlatform.Windows,
@@ -189,8 +213,13 @@ public partial class NewProjectWindow : Window
         finally
         {
             creating = false;
-            Options.IsEnabled = CppOptions.IsEnabled = DotNetTab.IsEnabled = CppTab.IsEnabled = CancelButton.IsEnabled = true;
+            EnablePages(true);
+            CancelButton.IsEnabled = true;
             UpdateCreateButton();
         }
     }
+
+    private void EnablePages(bool enabled) =>
+        Options.IsEnabled = CppOptions.IsEnabled = FolderOptions.IsEnabled =
+            DotNetTab.IsEnabled = CppTab.IsEnabled = PythonTab.IsEnabled = GoTab.IsEnabled = enabled;
 }

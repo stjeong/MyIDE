@@ -37,6 +37,7 @@ public partial class MainWindow : Window
         // The XAML looks its colors up by name, so they have to exist before it loads.
         Theme.Apply(settings.DarkTheme, SyntaxColors());
         InitializeComponent();
+        WebLinks.Attach(BuildOutput);
         WatchExplorerFilter();
         Title = AppTitle;
         SourceInitialized += (_, _) => Theme.ApplyTitleBar(this);
@@ -61,6 +62,8 @@ public partial class MainWindow : Window
                 ScheduleReferenceLenses();
             }
         };
+        WrapBuildOutput.IsChecked = settings.WrapBuildOutput;
+        BuildOutput.TextWrapping = settings.WrapBuildOutput ? TextWrapping.Wrap : TextWrapping.NoWrap;
         ShowProjectProblems.IsChecked = settings.ShowProjectProblems;
         ShowErrorProblems.IsChecked = settings.ShowErrorProblems;
         ShowWarningProblems.IsChecked = settings.ShowWarningProblems;
@@ -133,7 +136,7 @@ public partial class MainWindow : Window
     private void ShowSettings(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsWindow(settings.OpenLastSolutionOnStartup, settings.DarkTheme, SyntaxColors(),
-            EditorLanguages.Resolve(settings), settings.EditorPaddingLeft, settings.EditorPaddingRight) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts };
+            EditorLanguages.Resolve(settings), settings.EditorPaddingLeft, settings.EditorPaddingRight) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts, BuildVerbosity = settings.BuildVerbosity };
         if (dialog.ShowDialog() != true)
             return;
 
@@ -143,7 +146,7 @@ public partial class MainWindow : Window
             OpenLastSolutionOnStartup = dialog.OpenLastSolution, Languages = dialog.Languages,
             EditorPaddingLeft = dialog.PaddingLeft, EditorPaddingRight = dialog.PaddingRight,
             UseMsBuildServer = dialog.UseMsBuildServer, TrackActiveItem = dialog.TrackActiveItem,
-            AllowXsltScripts = dialog.AllowXsltScripts
+            AllowXsltScripts = dialog.AllowXsltScripts, BuildVerbosity = dialog.BuildVerbosity
         };
         updated = settings.DarkTheme ? updated with { DarkColors = colors } : updated with { LightColors = colors };
         try
@@ -165,6 +168,7 @@ public partial class MainWindow : Window
     {
         EditorLanguages.Apply(settings);
         ProjectBuild.UseMsBuildServer = settings.UseMsBuildServer;
+        ProjectBuild.Verbosity = settings.BuildVerbosity ?? "Minimal";
     }
 
     private void ApplyTheme()
@@ -213,7 +217,7 @@ public partial class MainWindow : Window
         beside ??= workspaceRoot?.PathHint is { } root ? Directory.Exists(root) ? root : Path.GetDirectoryName(root) : null;
         var dialog = new NewProjectWindow(beside) { Owner = this };
         if (dialog.ShowDialog() == true && dialog.SolutionPath is { } path)
-            await OpenRequestedAsync(path);
+            await OpenRequestedAsync(path, dialog.FolderType);
     }
 
     private void CanCloseSolution(object sender, CanExecuteRoutedEventArgs e) =>

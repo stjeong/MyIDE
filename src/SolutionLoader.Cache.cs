@@ -14,7 +14,7 @@ namespace MyIDE;
 // the SDKs that are installed. When any of that differs, MSBuild is asked again.
 internal static partial class SolutionLoader
 {
-    private const string CacheVersion = "2";
+    private const string CacheVersion = "3";
 
     private static readonly string CacheDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyIDE", "evaluations");

@@ -36,6 +36,17 @@ internal static class ProjectBuild
     // side each look for the one server, and those that do not reach it in time warn of it.
     internal static bool UseMsBuildServer { get; set; }
 
+    // How much a build writes, from the least: what -verbosity of MSBuild takes.
+    internal static readonly string[] Verbosities = ["Quiet", "Minimal", "Normal", "Detailed", "Diagnostic"];
+
+    // The one of the settings; a name that is none of them counts as Minimal.
+    internal static string Verbosity
+    {
+        get => verbosity;
+        set => verbosity = Verbosities.FirstOrDefault(name => name.Equals(value, StringComparison.OrdinalIgnoreCase)) ?? "Minimal";
+    }
+    private static volatile string verbosity = "Minimal";
+
     internal static async Task<int> RunAsync(ProjectAction action, string projectPath, string solutionPath,
         BuildConfiguration? configuration, Action<string> log, CancellationToken token)
     {
@@ -80,7 +91,9 @@ internal static class ProjectBuild
         var native = NativeProject.Is(inputPath) || isSolution && NativeProject.SolutionHasNative(inputPath);
         var legacy = native || framework is "v2.0" or "v3.5" or "v4.0" or "v4.8";
         // Before 4.0 there are no packages to restore, and an old MSBuild does not know the switch.
-        var restores = framework is not ("v2.0" or "v3.5") && !NativeProject.Is(inputPath);
+        // Nor has a solution of C++ projects alone: the step would only take time.
+        var restores = framework is not ("v2.0" or "v3.5") && !NativeProject.Is(inputPath) &&
+            !(isSolution && native && NativeProject.SolutionRestoresNothing(inputPath));
         var program = legacy ? "msbuild" : "dotnet";
         if (legacy)
             useMsBuild = true;
@@ -120,6 +133,7 @@ internal static class ProjectBuild
         }
         else if (restore == false)
             start.ArgumentList.Add("--no-restore");
+        start.ArgumentList.Add($"-verbosity:{Verbosity.ToLowerInvariant()}");
         foreach (var argument in extra ?? [])
             start.ArgumentList.Add(argument);
         // MSB9008, "the referenced project does not exist", is only a warning to MSBuild: the build

@@ -57,8 +57,60 @@ internal static partial class SolutionBuild
             }
             if (reason is not null)
                 log($"프로젝트별 병렬 빌드를 할 수 없어 솔루션 단위로 빌드합니다. {reason}");
+            return await RunWholeCheckedAsync(action, solution, solutionPath, configuration, excluded, left, log, token);
         }
         return await RunWholeAsync(action, solutionPath, configuration, excluded, log, token);
+    }
+
+    // A build of the solution as a whole, as one with a C++ project is built, left out altogether
+    // when every project was built before and nothing it is built from has changed since: starting
+    // MSBuild to be told so takes longer than looking at the files. left: the projects not built.
+    private static async Task<int> RunWholeCheckedAsync(ProjectAction action, SolutionStructure solution, string solutionPath,
+        BuildConfiguration? configuration, IReadOnlySet<Guid> excluded, IReadOnlySet<Guid> left, Action<string> log, CancellationToken token)
+    {
+        BuildConfiguration? Own(Unit unit) => configuration is null ? null : solution.GetProjectConfiguration(unit.Id, configuration);
+        var units = solution.Projects.Where(node => node.SourceProject is { } source && !left.Contains(source.Id))
+            .Select(node => new Unit(node.SourceProject!.Id, node.Name, Path.GetFullPath(node.SourceProject.Path)))
+            .GroupBy(unit => unit.Id).Select(group => group.First()).ToList();
+        var state = ReadBuildState(solutionPath);
+        var prints = new System.Collections.Concurrent.ConcurrentDictionary<Guid, string>();
+        await Task.Run(() => Parallel.ForEach(units, new ParallelOptions { CancellationToken = token },
+            unit => prints[unit.Id] = Fingerprint(unit, Own(unit), solutionPath)), token);
+        // Without a file it is known to have made, nothing tells that a Clean has not taken it all away.
+        if (action == ProjectAction.Build && units.Count > 0 && units.All(unit =>
+                state.TryGetValue(StateKey(unit, Own(unit)), out var built) && built.Fingerprint == prints[unit.Id] &&
+                built.Outputs.Length > 0 && built.Outputs.All(File.Exists)))
+        {
+            foreach (var unit in units)
+                log($"------ Up-to-date: Project: {unit.Name} ------");
+            log($"========== Build: 0 succeeded, 0 failed, {units.Count} up-to-date, 0 skipped ==========");
+            return 0;
+        }
+
+        var outputs = new List<string>();
+        void Logged(string line)
+        {
+            log(line);
+            if (OutputOf(line) is { } output)
+            {
+                lock (outputs)
+                    outputs.Add(output);
+            }
+        }
+        var result = await RunWholeAsync(action, solutionPath, configuration, excluded, Logged, token);
+        // Remembered as the projects were when the build began; after a failure they are built again.
+        string[] made;
+        lock (outputs)
+            made = [.. outputs.Distinct(StringComparer.OrdinalIgnoreCase)];
+        foreach (var unit in units)
+        {
+            if (result == 0)
+                state[StateKey(unit, Own(unit))] = new BuiltProject(prints[unit.Id], made);
+            else
+                state.Remove(StateKey(unit, Own(unit)));
+        }
+        SaveBuildState(solutionPath, state);
+        return result;
     }
 
     private static async Task<int> RunWholeAsync(ProjectAction action, string solutionPath,

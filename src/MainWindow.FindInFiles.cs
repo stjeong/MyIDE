@@ -650,6 +650,7 @@ public partial class MainWindow
         BuildOutput.Visibility = results || debug || errors || breakpoints ? Visibility.Collapsed : Visibility.Visible;
         // What Clear empties: the build output and the find results.
         ClearBottomButton.Visibility = debug || errors || breakpoints ? Visibility.Collapsed : Visibility.Visible;
+        WrapBuildOutput.Visibility = BuildOutput.Visibility;
     }
 
     // Clear of the bottom pane: empties the output of the tab that is shown.

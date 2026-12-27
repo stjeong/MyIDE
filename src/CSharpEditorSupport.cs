@@ -17,7 +17,7 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace MyIDE;
 
-internal sealed class CSharpEditorSupport : IDisposable
+internal sealed partial class CSharpEditorSupport : IDisposable
 {
     private static readonly CSharpParseOptions DefaultParseOptions =
         CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest);
@@ -35,7 +35,7 @@ internal sealed class CSharpEditorSupport : IDisposable
         return ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
             .Split(Path.PathSeparator)
             .Where(path => path.StartsWith(runtime, StringComparison.OrdinalIgnoreCase))
-            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
+            .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path, documentation: MetadataSource.DocumentationOf(path)))
             .ToArray();
     });
 
@@ -44,7 +44,23 @@ internal sealed class CSharpEditorSupport : IDisposable
     internal static CSharpParseOptions CreateParseOptions(IEnumerable<string> symbols) =>
         DefaultParseOptions.WithPreprocessorSymbols(symbols.Where(SyntaxFacts.IsValidIdentifier));
 
+    // What the file is compiled with in its project, so that completion knows the types of the
+    // other files and of the packages: the C# files of the project (Text: what an open editor
+    // holds), the assemblies it refers to and its "global using" lines. Others: the C# files of the
+    // other projects, where the comment of a symbol of a referenced project is looked for.
+    internal sealed record ProjectContext(IReadOnlyList<CodeNavigation.SourceFile> Files,
+        Func<Task<IReadOnlyList<string>?>> References, Func<Task<string>> Usings,
+        IReadOnlyList<CodeNavigation.SourceFile> Others);
+
+    // Asked on the UI thread each time completion is shown; null for a file of no project.
+    internal static Func<TextEditor, string, ProjectContext?>? ProjectContextOf { get; set; }
+
     private readonly TextEditor editor;
+    private readonly SemaphoreSlim snapshots = new(1, 1);
+    private readonly Dictionary<string, (DocumentId Id, object Stamp)> others = new(StringComparer.OrdinalIgnoreCase);
+    private MetadataReference[]? applied;
+    private DocumentId? usingsId;
+    private string usingsText = "";
     private readonly SyntaxColorizer colorizer = new();
     private readonly string path;
     private readonly CancellationTokenSource lifetime = new();
@@ -61,6 +77,7 @@ internal sealed class CSharpEditorSupport : IDisposable
         this.editor = editor;
         this.path = path;
         editor.TextArea.TextView.LineTransformers.Add(colorizer);
+        WatchHover();
         if (!completion)
             return;
 
@@ -157,10 +174,11 @@ internal sealed class CSharpEditorSupport : IDisposable
             if (!IsCurrent(version, offset))
                 return;
 
-            var snapshot = document.Project
-                .WithParseOptions(options)
-                .GetDocument(document.Id)!
-                .WithText(SourceText.From(text));
+            var context = ProjectContextOf?.Invoke(editor, path);
+            var snapshot = await Task.Run(() => SnapshotAsync(text, options, context, token), token);
+            token.ThrowIfCancellationRequested();
+            if (!IsCurrent(version, offset))
+                return;
             var service = CompletionService.GetService(snapshot);
             if (service is null)
                 return;
@@ -210,11 +228,90 @@ internal sealed class CSharpEditorSupport : IDisposable
         editor.TextArea.IsKeyboardFocusWithin && editor.SelectionLength == 0 &&
         editor.CaretOffset == offset && version.CompareAge(editor.Document.Version) == 0;
 
+    // The document as it is now, in a project that is brought up to date with the context: only
+    // what has changed since the last time is replaced, so Roslyn can keep what it worked out.
+    private async Task<Document> SnapshotAsync(string text, CSharpParseOptions options, ProjectContext? context,
+        CancellationToken token)
+    {
+        IReadOnlyList<string>? paths = null;
+        var usings = "";
+        if (context is not null)
+        {
+            // The first time MSBuild is asked, which takes a moment; after that it is known.
+            paths = await context.References().WaitAsync(token);
+            usings = await context.Usings().WaitAsync(token);
+        }
+
+        await snapshots.WaitAsync(token);
+        try
+        {
+            var project = document!.Project.WithParseOptions(options);
+            var references = paths?.Select(MetadataSource.ReferenceTo).OfType<MetadataReference>().ToArray();
+            if (references is not { Length: > 0 })
+                references = References.Value;
+            if (applied is null || !applied.SequenceEqual(references))
+            {
+                project = project.WithMetadataReferences(references);
+                applied = references;
+            }
+
+            var files = context?.Files.Where(file => !StringComparer.OrdinalIgnoreCase.Equals(file.Path, path))
+                .DistinctBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+            foreach (var gone in others.Keys.Except(files.Select(file => file.Path), StringComparer.OrdinalIgnoreCase).ToArray())
+            {
+                project = project.RemoveDocument(others[gone].Id);
+                others.Remove(gone);
+            }
+            foreach (var file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    object stamp = file.Text ?? (object)File.GetLastWriteTimeUtc(file.Path);
+                    var known = others.TryGetValue(file.Path, out var before);
+                    if (known && Equals(before.Stamp, stamp))
+                        continue;
+                    if ((file.Text ?? EditorFile.Decode(File.ReadAllBytes(file.Path))?.Text) is not { } source)
+                        continue;
+                    if (known)
+                        project = project.GetDocument(before.Id)!.WithText(SourceText.From(source)).Project;
+                    else
+                    {
+                        var added = project.AddDocument(Path.GetFileName(file.Path), SourceText.From(source), filePath: file.Path);
+                        project = added.Project;
+                        before = (added.Id, stamp);
+                    }
+                    others[file.Path] = (before.Id, stamp);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+
+            if (usings != usingsText)
+            {
+                if (usingsId is null)
+                {
+                    var added = project.AddDocument("GlobalUsings.g.cs", SourceText.From(usings));
+                    project = added.Project;
+                    usingsId = added.Id;
+                }
+                else
+                    project = project.GetDocument(usingsId)!.WithText(SourceText.From(usings)).Project;
+                usingsText = usings;
+            }
+
+            return document = project.GetDocument(document.Id)!.WithText(SourceText.From(text));
+        }
+        finally
+        {
+            snapshots.Release();
+        }
+    }
+
     private (AdhocWorkspace, Document) CreateDocument()
     {
         var workspace = new AdhocWorkspace(Host.Value);
         var project = workspace.AddProject("Editor", LanguageNames.CSharp)
-            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true))
             .WithParseOptions(DefaultParseOptions)
             .AddMetadataReferences(References.Value);
         return (workspace, project.AddDocument(Path.GetFileName(path), SourceText.From(""), filePath: path));

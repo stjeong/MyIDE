@@ -149,6 +149,39 @@ internal static class StartupDialogs
                 readers.Add((property, () => picker.SelectedIndex >= 0 ? choices[picker.SelectedIndex] : property.Value));
                 editor = picker;
             }
+            else if (property.Toolsets)
+            {
+                // Those installed on this computer, found anew each time the list opens; the others
+                // a project may name say that they are not. Another name can still be written.
+                const string Missing = " (not installed)";
+                var picker = new ComboBox { IsEditable = true, Text = property.Value };
+                if (property.Hint.Length > 0)
+                    picker.ToolTip = property.Hint;
+                string Read()
+                {
+                    var text = picker.Text.Trim();
+                    return text.EndsWith(Missing.Trim(), StringComparison.Ordinal) ? text[..^Missing.Trim().Length].Trim() : text;
+                }
+                async void Fill()
+                {
+                    var installed = await NativeProject.InstalledToolsetsAsync();
+                    var current = Read();
+                    string Shown(string toolset) =>
+                        installed.Contains(toolset, StringComparer.OrdinalIgnoreCase) ? toolset : toolset + Missing;
+                    var names = installed.Concat(NativeProject.KnownToolsets).Concat(current.Length > 0 ? [current] : [])
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderByDescending(name => installed.Contains(name, StringComparer.OrdinalIgnoreCase))
+                        .ThenByDescending(name => name, StringComparer.OrdinalIgnoreCase).Select(Shown).ToArray();
+                    if (picker.ItemsSource is string[] before && before.SequenceEqual(names))
+                        return;
+                    picker.ItemsSource = names;
+                    picker.Text = current.Length > 0 ? Shown(current) : "";
+                }
+                picker.Loaded += (_, _) => Fill();
+                picker.DropDownOpened += (_, _) => Fill();
+                readers.Add((property, Read));
+                editor = picker;
+            }
             else
             {
                 var box = new TextBox { Text = property.Value, Padding = new Thickness(4) };

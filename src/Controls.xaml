@@ -135,11 +135,16 @@
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
-                        <ContentPresenter IsHitTestVisible="False" Margin="7,3,24,3" VerticalAlignment="Center"
+                        <ContentPresenter x:Name="Chosen" IsHitTestVisible="False" Margin="7,3,24,3" VerticalAlignment="Center"
                                           HorizontalAlignment="Left" Content="{TemplateBinding SelectionBoxItem}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                           ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                           ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+                        <!-- Of a box whose value can also be written (IsEditable). -->
+                        <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="1,1,24,1" Padding="4,2"
+                                 BorderThickness="0" Background="Transparent" Foreground="{TemplateBinding Foreground}"
+                                 CaretBrush="{TemplateBinding Foreground}" VerticalContentAlignment="Center"
+                                 IsReadOnly="{TemplateBinding IsReadOnly}"/>
                         <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
                             <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
@@ -154,6 +159,11 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.45"/>
+                        </Trigger>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Chosen" Property="Visibility" Value="Collapsed"/>
+                            <Setter Property="IsTabStop" Value="False"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

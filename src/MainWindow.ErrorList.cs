@@ -85,8 +85,19 @@ public partial class MainWindow
             index = BuildOutput.CaretIndex;
         else
             return;
-        if (index < 0 || BuildOutput.GetLineIndexFromCharacterIndex(index) is not (>= 0 and var row) ||
-            OutputPlace().Match(BuildOutput.GetLineText(row).TrimEnd()) is not { Success: true } match)
+        if (index < 0 || BuildOutput.GetLineIndexFromCharacterIndex(index) is not (>= 0 and var row))
+            return;
+        // A web address in the output, such as where to download a tool that is missing, opens in the
+        // browser: with Enter here, with a click by WebLinks.
+        if (WebLinks.At(BuildOutput, index) is { } address)
+        {
+            e.Handled = true;
+            if (e is KeyEventArgs && WebLinks.Open(address) is { } failure)
+                Status.Text = failure;
+            return;
+        }
+        // With "word wrap" a line of the output may be several of the box.
+        if (WebLinks.LineAt(BuildOutput, index) is not { } text || OutputPlace().Match(text.TrimEnd()) is not { Success: true } match)
             return;
 
         var file = match.Groups["file"].Value.Trim();
@@ -382,6 +393,24 @@ public partial class MainWindow
         catch (System.Runtime.InteropServices.ExternalException)
         {
             Status.Text = "클립보드에 복사할 수 없습니다.";
+        }
+    }
+
+    // "word wrap" beside Clear: long lines of the build output are wrapped at the width of the pane.
+    private void WrapBuildOutputChanged(object sender, RoutedEventArgs e)
+    {
+        var wrap = WrapBuildOutput.IsChecked == true;
+        BuildOutput.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        if (settings.WrapBuildOutput == wrap)
+            return;
+        settings = settings with { WrapBuildOutput = wrap };
+        try
+        {
+            settings.Save(settingsPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Status.Text = $"설정을 저장할 수 없습니다. · {error.Message}";
         }
     }
 

@@ -298,7 +298,7 @@ public partial class MainWindow
     {
         var header = (FrameworkElement)sender;
         // A project below "Dependencies" has a menu of its own: it is no file of the project.
-        if (header.DataContext is ExplorerNode { IsDependency: true, IsFolder: false } reference)
+        if (header.DataContext is ExplorerNode { IsDependency: true, IsFolder: false, IsPackage: false } reference)
         {
             e.Handled = true;
             reference = reference.Original ?? reference;

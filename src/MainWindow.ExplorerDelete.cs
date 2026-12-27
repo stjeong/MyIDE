@@ -14,6 +14,9 @@ public partial class MainWindow
     private async Task DeleteExplorerNodeAsync(ExplorerNode node)
     {
         const string title = "솔루션 탐색기";
+        // A package is only shown.
+        if (node.IsPackage)
+            return;
         if (node is { IsDependency: true, IsFolder: false })
         {
             await RemoveProjectReferenceAsync(node);

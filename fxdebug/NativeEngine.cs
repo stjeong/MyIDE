@@ -178,6 +178,8 @@ namespace FxDebug
         private StringBuilder printed;
         private Thread thread;
         private bool launched, running, started, finished, interruptForWork, pauseRequested, stepping, killRequested, exitedRaised;
+        private string programPath;
+        private bool entryPending;
         private int processId, nextBreakpoint = 1, nextEntry = 1, stepsOut;
         private uint[] threads = new uint[0];
 
@@ -226,6 +228,7 @@ namespace FxDebug
             // The program inherits the environment of this process.
             foreach (var pair in environment)
                 Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+            programPath = program;
             var commandLine = string.Join(" ", new[] { program }.Concat(arguments).Select(Quote));
             Exception failure = null;
             var ready = new ManualResetEventSlim();
@@ -385,6 +388,15 @@ namespace FxDebug
                 var process = Regex.Match(Run("|"), @"id:\s*([0-9a-fA-F]+)");
                 if (process.Success)
                     processId = int.Parse(process.Groups[1].Value, NumberStyles.HexNumber);
+                // The window of a console program stays after the program has ended.
+                // It can be joined once the program has its console, which it has not yet: the
+                // program is stopped once more where its own code begins, by a breakpoint of number 0.
+                ConsoleHold.Start(processId, programPath);
+                if (ConsoleHold.Active)
+                {
+                    Run("bp0 @$exentry");
+                    entryPending = true;
+                }
                 string[] files;
                 lock (gate)
                     files = wanted.Keys.ToArray();
@@ -392,6 +404,15 @@ namespace FxDebug
                     Place(file);
                 if (killRequested)
                     Kill();
+                Resume("g");
+                return;
+            }
+
+            if (entryPending && callbacks.Event == EventBreakpoint && Run("? @$ip - @$exentry").Contains("Evaluate expression: 0 ="))
+            {
+                entryPending = false;
+                Run("bc0");
+                ConsoleHold.WaitJoined(3000);
                 Resume("g");
                 return;
             }
@@ -618,6 +639,7 @@ namespace FxDebug
                     return;
                 killRequested = true;
             }
+            ConsoleHold.Stop();
             Kill();
         }
 

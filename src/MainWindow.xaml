@@ -214,6 +214,9 @@
                         <Button x:Name="ClearBottomButton" DockPanel.Dock="Right" Content="Clear" Click="ClearBottomPane" Padding="8,0"
                                 Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="이 창의 내용 지우기"
                                 AutomationProperties.Name="Clear"/>
+                        <CheckBox x:Name="WrapBuildOutput" DockPanel.Dock="Right" Content="word wrap" Click="WrapBuildOutputChanged"
+                                  Margin="0,0,10,0" VerticalAlignment="Center" Foreground="{DynamicResource BrushEDF0F6}"
+                                  ToolTip="빌드 출력의 긴 줄을 창 너비에 맞춰 줄바꿈"/>
                         <StackPanel Orientation="Horizontal">
                             <RadioButton x:Name="BuildOutputTab" Content="빌드 출력" GroupName="BottomPane" IsChecked="True"
                                          Style="{StaticResource ExplorerTab}" Checked="SwitchBottomTab"/>

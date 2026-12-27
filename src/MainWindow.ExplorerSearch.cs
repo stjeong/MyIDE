@@ -187,6 +187,7 @@ public partial class MainWindow
                 DirectoryPath = node.DirectoryPath,
                 IsExternal = node.IsExternal,
                 IsDependency = node.IsDependency,
+                IsPackage = node.IsPackage,
                 ReferringProject = node.ReferringProject,
                 HasError = node.HasError,
                 WorkspaceKey = node.WorkspaceKey,

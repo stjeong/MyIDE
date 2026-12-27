@@ -49,6 +49,18 @@ public partial class SettingsWindow : Window
         init => XsltScriptsOption.IsChecked = value;
     }
 
+    // "Quiet", "Minimal", "Normal", "Detailed" or "Diagnostic".
+    public string BuildVerbosity
+    {
+        get => BuildVerbosityPicker.SelectedItem as string ?? "Minimal";
+        init
+        {
+            BuildVerbosityPicker.ItemsSource = ProjectBuild.Verbosities;
+            BuildVerbosityPicker.SelectedItem = ProjectBuild.Verbosities.FirstOrDefault(
+                name => name.Equals(value, StringComparison.OrdinalIgnoreCase)) ?? "Minimal";
+        }
+    }
+
     public bool UseMsBuildServer
     {
         get => MsBuildServerOption.IsChecked == true;

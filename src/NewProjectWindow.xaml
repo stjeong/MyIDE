@@ -33,6 +33,8 @@
         <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
             <RadioButton x:Name="DotNetTab" Content="닷넷" Style="{StaticResource PageTab}" IsChecked="True" Checked="SwitchTab"/>
             <RadioButton x:Name="CppTab" Content="C++" Style="{StaticResource PageTab}" Checked="SwitchTab"/>
+            <RadioButton x:Name="PythonTab" Content="파이썬" Style="{StaticResource PageTab}" Checked="SwitchTab"/>
+            <RadioButton x:Name="GoTab" Content="Go" Style="{StaticResource PageTab}" Checked="SwitchTab"/>
         </StackPanel>
         <StackPanel x:Name="CppOptions" Visibility="Collapsed">
             <Label Content="플랫폼" Foreground="{DynamicResource BrushEDF0F6}"/>
@@ -52,6 +54,16 @@
             <DockPanel>
                 <Button DockPanel.Dock="Right" Content="찾아보기…" Click="Browse" Margin="8,0,0,0" Padding="8,4"/>
                 <TextBox x:Name="CppDirectory" Padding="4"/>
+            </DockPanel>
+        </StackPanel>
+        <StackPanel x:Name="FolderOptions" Visibility="Collapsed">
+            <TextBlock x:Name="FolderNote" TextWrapping="Wrap" Foreground="{DynamicResource BrushB8C0CF}" Margin="4,0,0,6"/>
+            <Label Content="프로젝트 이름" Target="{Binding ElementName=FolderName}" Foreground="{DynamicResource BrushEDF0F6}"/>
+            <TextBox x:Name="FolderName" Padding="4" TextChanged="ProjectNameChanged"/>
+            <Label Content="프로젝트 폴더" Target="{Binding ElementName=FolderDirectory}" Foreground="{DynamicResource BrushEDF0F6}" Margin="0,10,0,0"/>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="찾아보기…" Click="Browse" Margin="8,0,0,0" Padding="8,4"/>
+                <TextBox x:Name="FolderDirectory" Padding="4"/>
             </DockPanel>
         </StackPanel>
         <StackPanel x:Name="Options">

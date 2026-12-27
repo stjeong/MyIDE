@@ -74,6 +74,12 @@ internal static class CodeNavigation
             var info = model.GetSymbolInfo(node, token);
             symbol = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
         }
+        // "new Name(…)": the constructor that is called; one that is not written leaves the type.
+        if (symbol is INamedTypeSymbol && CreationOf(node) is { } creation)
+        {
+            var built = model.GetSymbolInfo(creation, token);
+            symbol = built.Symbol ?? built.CandidateSymbols.FirstOrDefault() ?? symbol;
+        }
         // cref="Type.Member": the name alone may not bind where the whole reference does.
         if (symbol is null && node.Parent is MemberCrefSyntax member)
         {
@@ -164,6 +170,205 @@ internal static class CodeNavigation
                     return node.Parent is not BaseTypeDeclarationSyntax;
             }
         }
+    }
+
+    // The comment that is written above the declaration of the symbol, as plain text: in the
+    // sources it was bound from, or for one of an assembly that a project of the solution builds,
+    // in the sources of that project (others). Null when there is no source or no comment.
+    internal static string? CommentOf(ISymbol symbol, Compilation compilation, IReadOnlyList<SourceFile> others,
+        CSharpParseOptions options, CancellationToken token)
+    {
+        if (symbol is IMethodSymbol { ReducedFrom: { } full })
+            symbol = full;
+        symbol = symbol.OriginalDefinition;
+        // Of a partial method, each part may carry it.
+        var parts = symbol is IMethodSymbol { PartialDefinitionPart: { } defined } ? [defined, symbol]
+            : symbol is IMethodSymbol { PartialImplementationPart: { } implemented } ? [symbol, implemented] : new[] { symbol };
+        foreach (var reference in parts.SelectMany(part => part.DeclaringSyntaxReferences))
+        {
+            if (CommentAt(reference.GetSyntax(token)) is { } comment)
+                return comment;
+        }
+        if (symbol.DeclaringSyntaxReferences.Length == 0 && symbol.ContainingAssembly is { } assembly &&
+            !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly) &&
+            MetadataSource.MayBeBuiltHere((compilation.GetMetadataReference(assembly) as PortableExecutableReference)?.FilePath) &&
+            Normalize(symbol) is { } wanted &&
+            SourceOf(wanted, others.Select(file => Parse(file, options, token)).OfType<SyntaxTree>(), token) is { Parent: { } node } &&
+            CommentAt(node) is { } written)
+            return written;
+        // No source: what the XML file beside the assembly says of it.
+        if (symbol.DeclaringSyntaxReferences.Length == 0)
+        {
+            // A parameter is described with what it is a parameter of.
+            var described = symbol is IParameterSymbol { ContainingSymbol: { } owner } ? owner.OriginalDefinition : symbol;
+            if (described.GetDocumentationCommentXml(cancellationToken: token) is { Length: > 0 } xml)
+                return RenderDocumentation(xml, symbol is IParameterSymbol ? symbol.Name : null);
+        }
+        return null;
+    }
+
+    // "new Name(…)" that the name is the type of, for the last name of "new Space.Name<T>(…)" only:
+    // there the name stands for the constructor that is called.
+    internal static ObjectCreationExpressionSyntax? CreationOf(SyntaxNode name)
+    {
+        while (name.Parent is QualifiedNameSyntax qualified && qualified.Right == name || name.Parent is AliasQualifiedNameSyntax)
+            name = name.Parent;
+        return name.Parent is ObjectCreationExpressionSyntax creation && creation.Type == name ? creation : null;
+    }
+
+    private static string? CommentAt(SyntaxNode node)
+    {
+        // A parameter is described in the comment of what it is a parameter of.
+        string? parameter = null;
+        if (node is ParameterSyntax named)
+        {
+            parameter = named.Identifier.ValueText;
+            if (named.Ancestors().FirstOrDefault(at => at is MemberDeclarationSyntax or LocalFunctionStatementSyntax) is not { } owner)
+                return null;
+            node = owner;
+        }
+        else if (node is VariableDeclaratorSyntax { Parent.Parent: { } holder })
+            node = holder;
+
+        // From the declaration upwards, as far as comments follow each other without an empty line.
+        var comments = new List<SyntaxTrivia>();
+        var breaks = 0;
+        foreach (var trivia in node.GetLeadingTrivia().Reverse())
+        {
+            if (trivia.IsKind(SyntaxKind.WhitespaceTrivia))
+                continue;
+            if (trivia.IsKind(SyntaxKind.EndOfLineTrivia))
+            {
+                if (++breaks > 1)
+                    break;
+                continue;
+            }
+            if (!trivia.IsKind(SyntaxKind.SingleLineCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineCommentTrivia) &&
+                !trivia.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) && !trivia.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia))
+                break;
+            comments.Insert(0, trivia);
+            breaks = 0;
+        }
+        var documentation = comments.Where(trivia => trivia.HasStructure).ToList();
+        if (documentation.Count > 0)
+            return RenderDocumentation(string.Join("\n", documentation.SelectMany(trivia => Lines(trivia.ToFullString()))), parameter);
+        if (parameter is not null || comments.Count == 0)
+            return null;
+        var text = string.Join("\n", comments.SelectMany(trivia => Lines(trivia.ToFullString()))).Trim();
+        return text.Length > 0 ? text : null;
+
+        // The lines of a comment without what marks them as one.
+        static IEnumerable<string> Lines(string comment)
+        {
+            foreach (var raw in comment.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith("///", StringComparison.Ordinal))
+                    line = line[3..];
+                else if (line.StartsWith("//", StringComparison.Ordinal))
+                    line = line[2..];
+                else
+                {
+                    if (line.StartsWith("/**", StringComparison.Ordinal))
+                        line = line[3..];
+                    else if (line.StartsWith("/*", StringComparison.Ordinal))
+                        line = line[2..];
+                    if (line.EndsWith("*/", StringComparison.Ordinal))
+                        line = line[..^2];
+                    if (line.StartsWith('*'))
+                        line = line[1..];
+                }
+                yield return line.Trim();
+            }
+        }
+    }
+
+    private const char Paragraph = '\u0001';
+
+    // A documentation comment as text to read: the summary, then the parameters and the rest, each
+    // on a line of its own. parameter: only what is said of that parameter.
+    private static string? RenderDocumentation(string xml, string? parameter)
+    {
+        System.Xml.Linq.XElement root;
+        try
+        {
+            root = System.Xml.Linq.XElement.Parse("<doc>" + xml + "</doc>", System.Xml.Linq.LoadOptions.PreserveWhitespace);
+            // As it is in the XML file of an assembly: <member name="M:…"> around it.
+            if (root.Elements().ToList() is [{ Name.LocalName: "member" } member])
+                root = member;
+        }
+        catch (System.Xml.XmlException)
+        {
+            // Not well formed: what is left without the tags.
+            return parameter is null && Clean(System.Text.RegularExpressions.Regex.Replace(xml, "<[^>]+>", " ")) is { Length: > 0 } plain
+                ? plain : null;
+        }
+        if (parameter is not null)
+            return root.Elements("param").FirstOrDefault(element => (string?)element.Attribute("name") == parameter) is { } found &&
+                   Clean(Inline(found)) is { Length: > 0 } said ? said : null;
+
+        var blocks = new List<string>();
+        foreach (var node in root.Nodes())
+        {
+            if (node is System.Xml.Linq.XText loose)
+            {
+                if (Clean(loose.Value) is { Length: > 0 } words)
+                    blocks.Add(words);
+                continue;
+            }
+            if (node is not System.Xml.Linq.XElement element || Clean(Inline(element)) is not { Length: > 0 } body)
+                continue;
+            var name = (string?)element.Attribute("name") ?? Reference((string?)element.Attribute("cref")) ?? "";
+            blocks.Add(element.Name.LocalName switch
+            {
+                "param" or "typeparam" => $"{name}: {body}",
+                "returns" => "반환: " + body,
+                "value" => "값: " + body,
+                "exception" => $"예외 {name}: {body}",
+                "example" => "예: " + body,
+                _ => body
+            });
+        }
+        return blocks.Count > 0 ? string.Join("\n", blocks) : null;
+
+        static string Inline(System.Xml.Linq.XElement element)
+        {
+            var text = new System.Text.StringBuilder();
+            foreach (var node in element.Nodes())
+            {
+                if (node is System.Xml.Linq.XText plain)
+                    text.Append(plain.Value);
+                else if (node is System.Xml.Linq.XElement child)
+                {
+                    switch (child.Name.LocalName)
+                    {
+                        case "see" or "seealso" or "paramref" or "typeparamref":
+                            text.Append(Reference((string?)child.Attribute("cref")) ?? (string?)child.Attribute("name") ??
+                                        (string?)child.Attribute("langword") ?? (child.IsEmpty ? (string?)child.Attribute("href") : null) ??
+                                        Inline(child));
+                            break;
+                        case "para" or "code" or "item" or "list" or "description" or "term":
+                            text.Append(Paragraph).Append(Inline(child)).Append(Paragraph);
+                            break;
+                        case "br":
+                            text.Append(Paragraph);
+                            break;
+                        default:
+                            text.Append(Inline(child));
+                            break;
+                    }
+                }
+            }
+            return text.ToString();
+        }
+
+        // "T:Name" as a compiler writes it, or the name as it is in the source.
+        static string? Reference(string? cref) =>
+            cref is { Length: > 2 } && cref[1] == ':' && char.IsAsciiLetterUpper(cref[0]) ? cref[2..] : cref;
+
+        // Lines that were broken for the width of the source are one again; paragraphs stay apart.
+        static string Clean(string text) => string.Join("\n", text.Split(Paragraph)
+            .Select(part => System.Text.RegularExpressions.Regex.Replace(part, @"\s+", " ").Trim()).Where(part => part.Length > 0));
     }
 
     private static ISymbol? Normalize(ISymbol? symbol) => (symbol switch

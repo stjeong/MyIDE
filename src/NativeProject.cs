@@ -154,6 +154,26 @@ internal static class NativeProject
         }
     }
 
+    // Whether the solution has only C++ projects, none of which takes packages by PackageReference:
+    // then a build has nothing to restore first.
+    public static bool SolutionRestoresNothing(string solutionPath)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(solutionPath))!;
+            var projects = File.ReadLines(solutionPath).Select(line => SolutionLoader.ProjectLine().Match(line))
+                .Where(match => match.Success).Select(match => match.Groups["path"].Value)
+                // A solution folder is written as a project too, with its name for a path.
+                .Where(path => Path.GetExtension(path).EndsWith("proj", StringComparison.OrdinalIgnoreCase)).ToList();
+            return projects.Count > 0 && projects.All(path => Is(path) &&
+                !File.ReadAllText(Path.GetFullPath(path, directory)).Contains("PackageReference", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private static readonly Dictionary<string, Task<string?>> MsBuilds = new(StringComparer.OrdinalIgnoreCase);
 
     // MSBuild.exe of a Visual Studio with the C++ tools: the one the toolset of the project came
@@ -167,8 +187,74 @@ internal static class NativeProject
                 MsBuilds[toolset ?? ""] = search = Task.Run(() => Search(toolset));
         }
         return await search.WaitAsync(token) ?? throw new FileNotFoundException(
-            "C++ 프로젝트를 빌드할 MSBuild를 찾을 수 없습니다. Visual Studio 또는 Build Tools의 \"C++를 사용한 데스크톱 개발\" 워크로드가 필요합니다.");
+            "C++ 프로젝트를 빌드할 MSBuild를 찾을 수 없습니다. Visual Studio 또는 Build Tools의 \"C++를 사용한 데스크톱 개발\" 워크로드가 필요합니다.\n" +
+            $"Build Tools 다운로드: {BuildToolsDownload}");
     }
+
+    // Where Microsoft gives the Build Tools for Visual Studio; a double click on it in the output opens it.
+    public const string BuildToolsDownload = "https://visualstudio.microsoft.com/visual-cpp-build-tools/";
+
+    // The toolsets of Visual C++ a project may name, the oldest first.
+    public static readonly string[] KnownToolsets = ["v141", "v142", "v143", "v145"];
+
+    // The Visual C++ toolsets (v143, v145, …) installed on this computer: of every Visual Studio
+    // and Build Tools, those that have both the MSBuild files of the toolset and its compiler.
+    public static Task<IReadOnlyList<string>> InstalledToolsetsAsync() => Task.Run<IReadOnlyList<string>>(() =>
+    {
+        var found = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var installer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            "Microsoft Visual Studio", "Installer", "vswhere.exe");
+        if (!File.Exists(installer))
+            return [];
+        try
+        {
+            var start = new ProcessStartInfo(installer)
+            {
+                RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8
+            };
+            foreach (var argument in (string[])["-products", "*", "-prerelease", "-utf8", "-property", "installationPath"])
+                start.ArgumentList.Add(argument);
+            using var process = Process.Start(start);
+            if (process is null)
+                return [];
+            var output = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            foreach (var installation in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                // The compilers: VC\Tools\MSVC\14.44.35207 is the one of v143.
+                var compilers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var tools = Path.Combine(installation, "VC", "Tools", "MSVC");
+                if (Directory.Exists(tools))
+                {
+                    foreach (var version in Directory.EnumerateDirectories(tools).Select(Path.GetFileName))
+                    {
+                        var parts = version!.Split('.');
+                        if (parts.Length >= 2 && parts[0] == "14" && int.TryParse(parts[1], out var minor))
+                            compilers.Add(minor < 20 ? "v141" : minor < 30 ? "v142" : minor < 50 ? "v143" : minor < 60 ? "v145" : "");
+                    }
+                }
+                // What MSBuild knows of: MSBuild\Microsoft\VC\v170\Platforms\x64\PlatformToolsets\v143.
+                var targets = Path.Combine(installation, "MSBuild", "Microsoft", "VC");
+                if (!Directory.Exists(targets))
+                    continue;
+                foreach (var generation in Directory.EnumerateDirectories(targets))
+                {
+                    var platforms = Path.Combine(generation, "Platforms");
+                    if (!Directory.Exists(platforms))
+                        continue;
+                    foreach (var toolsets in Directory.EnumerateDirectories(platforms).Select(platform => Path.Combine(platform, "PlatformToolsets"))
+                                 .Where(Directory.Exists))
+                    {
+                        found.UnionWith(Directory.EnumerateDirectories(toolsets).Select(Path.GetFileName).Where(compilers.Contains)!);
+                    }
+                }
+            }
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+        }
+        return [.. found];
+    });
 
     private static string? Search(string? toolset)
     {

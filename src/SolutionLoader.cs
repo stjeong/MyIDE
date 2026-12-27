@@ -25,6 +25,9 @@ public sealed class ExplorerNode(string name, string icon, string? pathHint = nu
     // "Dependencies" of a C# project and the projects below it: what the project refers to. They
     // are no files of the project, so nothing of them is renamed, deleted or opened.
     internal bool IsDependency { get; init; }
+    // "Packages" below "Dependencies" and the packages below it: the <PackageReference> items of
+    // the project. They are only shown.
+    internal bool IsPackage { get; init; }
     // Of a project below "Dependencies": the project file that refers to it.
     internal string? ReferringProject { get; init; }
     // A referenced project whose project file is not there, and the "Dependencies" that holds one.
@@ -485,6 +488,8 @@ internal static partial class SolutionLoader
         var dependents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         // <ProjectReference>: the project files the project refers to.
         var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // <PackageReference>: the packages the project refers to, with the version asked for.
+        var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         // The filters of a C++ project: folders of the tree that are no directories.
         NativeProject.FilterSet? filters = null;
         if (NativeProject.Is(projectPath))
@@ -499,11 +504,11 @@ internal static partial class SolutionLoader
             using var outer = await EvaluateAsync(projectPath, solutionPath, null, visualStudioTools, token);
             var frameworks = outer.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks")
                 .GetString()!.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            AddItems(outer.RootElement, projectPath, files, dependents, references);
+            AddItems(outer.RootElement, projectPath, files, dependents, references, packages);
             foreach (var framework in frameworks.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 using var inner = await EvaluateAsync(projectPath, solutionPath, framework, visualStudioTools, token);
-                AddItems(inner.RootElement, projectPath, files, dependents, references);
+                AddItems(inner.RootElement, projectPath, files, dependents, references, packages);
             }
         }
 
@@ -589,12 +594,24 @@ internal static partial class SolutionLoader
             {
                 IsExternal = true, IsDependency = true, HasError = referred.Any(node => node.HasError)
             };
+            if (packages.Count > 0)
+            {
+                // Before the projects: what comes from NuGet, each with its version.
+                var folder = new ExplorerNode(PackagesName, "▸") { IsExternal = true, IsDependency = true, IsPackage = true };
+                folder.Children.AddRange(packages.OrderBy(package => package.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(package => new ExplorerNode(package.Value.Length > 0 ? $"{package.Key} ({package.Value})" : package.Key, "◆")
+                    {
+                        IsExternal = true, IsDependency = true, IsPackage = true
+                    }));
+                dependencies.Children.Add(folder);
+            }
             dependencies.Children.AddRange(referred);
             project.Children.Insert(0, dependencies);
         }
     }
 
     internal const string DependenciesName = "Dependencies";
+    internal const string PackagesName = "Packages";
 
     private static void SortChildren(ExplorerNode node)
     {
@@ -609,11 +626,18 @@ internal static partial class SolutionLoader
 
     private static void AddItems(JsonElement evaluation, string projectPath,
         Dictionary<string, (string LogicalPath, string FullPath)> files, Dictionary<string, string> dependents,
-        HashSet<string> references)
+        HashSet<string> references, Dictionary<string, string> packages)
     {
         foreach (var itemType in evaluation.GetProperty("Items").EnumerateObject())
         foreach (var item in itemType.Value.EnumerateArray())
         {
+            if (itemType.Name == "PackageReference")
+            {
+                // Of several frameworks that ask for different versions, the first is shown.
+                if (item.TryGetProperty("Identity", out var identity) && identity.GetString() is { Length: > 0 } package)
+                    packages.TryAdd(package, item.TryGetProperty("Version", out var version) ? version.GetString() ?? "" : "");
+                continue;
+            }
             var fullPath = item.GetProperty("FullPath").GetString()!;
             if (itemType.Name == "ProjectReference")
             {
@@ -853,7 +877,7 @@ internal static partial class SolutionLoader
         if (configuration is null && properties is null)
         {
             start.ArgumentList.Add("-getProperty:TargetFrameworks");
-            start.ArgumentList.Add($"-getItem:{FileItemTypes},ProjectReference");
+            start.ArgumentList.Add($"-getItem:{FileItemTypes},ProjectReference,PackageReference");
         }
         else
             start.ArgumentList.Add("-getProperty:" + (properties ?? "TargetFrameworks,DefineConstants"));

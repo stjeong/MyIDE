@@ -27,6 +27,14 @@ internal static partial class SolutionBuild
     private static readonly HashSet<string> LeftOut = new(StringComparer.OrdinalIgnoreCase)
         { "bin", "obj", ".vs", ".git", ".myide", ".idea", "node_modules", "packages", "TestResults" };
 
+    // Where a C++ project keeps what its builds make, within its own directory: x64\Debug, Win32\Release.
+    private static readonly HashSet<string> NativeLeftOut = new(StringComparer.OrdinalIgnoreCase)
+        { "Debug", "Release", "x64", "x86", "Win32", "ARM", "ARM64", "ipch" };
+
+    // <AdditionalIncludeDirectories>..\shared;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    [GeneratedRegex(@"<AdditionalIncludeDirectories>(?<list>[^<]*)</AdditionalIncludeDirectories>", RegexOptions.IgnoreCase)]
+    private static partial Regex IncludeDirectories();
+
     private static readonly string[] SharedSettings =
         ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json", "nuget.config"];
 
@@ -95,8 +103,14 @@ internal static partial class SolutionBuild
     {
         var files = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var directory = Path.GetDirectoryName(unit.Path)!;
+        var native = NativeProject.Is(unit.Path);
+        bool Skipped(string name) => LeftOut.Contains(name) || native && (NativeLeftOut.Contains(name) ||
+            name.Equals(configuration?.Name, StringComparison.OrdinalIgnoreCase) ||
+            name.Equals(configuration?.Platform, StringComparison.OrdinalIgnoreCase));
         AddDirectory(directory);
         AddNamedBy(unit.Path, 0);
+        if (native)
+            AddIncluded();
 
         var solutionDirectory = Path.GetDirectoryName(solutionPath)!;
         for (var above = directory; above is not null; above = Path.GetDirectoryName(above))
@@ -136,11 +150,40 @@ internal static partial class SolutionBuild
                     files.Add(file);
                 foreach (var child in Directory.EnumerateDirectories(root))
                 {
-                    if (!LeftOut.Contains(Path.GetFileName(child)))
+                    if (!Skipped(Path.GetFileName(child)))
                         AddDirectory(child);
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+
+        // The headers of the directories the project adds to those searched, where they are outside it.
+        void AddIncluded()
+        {
+            string content;
+            try { content = File.ReadAllText(unit.Path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+
+            var solutionRoot = Path.GetDirectoryName(solutionPath)! + "\\";
+            foreach (Match match in IncludeDirectories().Matches(content))
+            {
+                var list = System.Net.WebUtility.HtmlDecode(match.Groups["list"].Value)
+                    .Replace("$(ProjectDir)", directory + "\\", StringComparison.OrdinalIgnoreCase)
+                    .Replace("$(MSBuildProjectDirectory)", directory, StringComparison.OrdinalIgnoreCase)
+                    .Replace("$(SolutionDir)", solutionRoot, StringComparison.OrdinalIgnoreCase);
+                foreach (var part in list.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (part.Contains("$(") || part.Contains("%("))
+                        continue;
+                    try
+                    {
+                        var path = Path.GetFullPath(part, directory);
+                        if (Directory.Exists(path) && !IsWithin(path, directory))
+                            AddDirectory(path);
+                    }
+                    catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException) { }
+                }
+            }
         }
 
         void AddNamedBy(string projectFile, int depth)

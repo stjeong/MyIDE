@@ -54,6 +54,9 @@ namespace FxDebug
                     return 1;
                 }
             }
+            // FxDebug --hold-console PROCESS PROGRAM: keeps the console of a program that was debugged open.
+            if (args.Length >= 2 && args[0] == "--hold-console")
+                return ConsoleHold.Run(args);
             var port = 4711;
             foreach (var argument in args)
             {

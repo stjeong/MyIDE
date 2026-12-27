@@ -7,7 +7,8 @@ namespace MyIDE;
 
 // A property of a project file as the "Properties" window shows it. Choices: what it can be, when
 // that is a short list; "" in it stands for "not said in the project".
-internal sealed record ProjectProperty(string Name, string Label, string[]? Choices, string Value, string Hint = "");
+// Toolsets: the Visual C++ toolset, chosen among those installed on this computer.
+internal sealed record ProjectProperty(string Name, string Label, string[]? Choices, string Value, string Hint = "", bool Toolsets = false);
 
 // The text of a project file as it was read, and how it is written back.
 internal sealed record ProjectText(string Text, Encoding Encoding, bool Mark);
@@ -31,7 +32,7 @@ internal static class ProjectProperties
     // PerConfiguration: a property of a .csproj that is said for the configuration chosen, in a
     // <PropertyGroup> whose condition names it, as Visual Studio does.
     private sealed record Field(string Name, string Label, Place Place, string[]? Choices = null, string Hint = "",
-        bool PerConfiguration = false);
+        bool PerConfiguration = false, bool Toolsets = false);
 
     private static readonly Field[] CSharp =
     [
@@ -56,7 +57,7 @@ internal static class ProjectProperties
     private static readonly Field[] Native =
     [
         new("ConfigurationType", "Configuration type", Place.Configuration, ["", "Application", "DynamicLibrary", "StaticLibrary", "Utility", "Makefile"]),
-        new("PlatformToolset", "Platform toolset", Place.Configuration, null, "예: v143, v145"),
+        new("PlatformToolset", "Platform toolset", Place.Configuration, null, "예: v143, v145", Toolsets: true),
         new("CharacterSet", "Character set", Place.Configuration, ["", "Unicode", "MultiByte", "NotSet"]),
         new("WindowsTargetPlatformVersion", "Windows SDK version", Place.Globals, null, "예: 10.0"),
         new("RootNamespace", "Root namespace", Place.Globals),
@@ -169,7 +170,7 @@ internal static class ProjectProperties
                 Parents(root, Place.Property, null).Any(parent => parent.Element(space + "TargetFrameworks") is not null))
                 continue;
             var choices = field.Choices is { } list && !list.Contains(value, StringComparer.OrdinalIgnoreCase) ? [.. list, value] : field.Choices;
-            result.Add(new ProjectProperty(field.Name, field.Label, choices, value, field.Hint));
+            result.Add(new ProjectProperty(field.Name, field.Label, choices, value, field.Hint, field.Toolsets));
         }
         return result;
     }
