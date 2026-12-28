@@ -44,7 +44,8 @@ internal static class NewProject
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    internal static async Task<string> CreateAsync(ProjectTemplate template, string name, string directory, string? framework)
+    internal static async Task<string> CreateAsync(ProjectTemplate template, string name, string directory, string? framework,
+        bool withSolution = true)
     {
         name = name.Trim();
         if (name.Length == 0 || name is "." or ".." || name.EndsWith('.') ||
@@ -67,6 +68,10 @@ internal static class NewProject
             .Equals(name, StringComparison.OrdinalIgnoreCase)) ?? projects.SingleOrDefault();
         if (primary is null)
             throw new IOException("템플릿에서 생성된 C# 프로젝트를 찾을 수 없습니다.");
+
+        // For a solution that is open: the project alone, which that solution is then given.
+        if (!withSolution)
+            return primary;
 
         var projectDirectory = Path.GetDirectoryName(primary)!;
         var solutionName = Path.GetFileNameWithoutExtension(primary);

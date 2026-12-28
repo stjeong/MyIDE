@@ -655,7 +655,7 @@
                         <local:ExplorerTreeView x:Name="SolutionTree" Background="Transparent" BorderThickness="0"
                                   Padding="6,8" VirtualizingStackPanel.IsVirtualizing="True"
                                   VirtualizingStackPanel.VirtualizationMode="Recycling" PreviewKeyDown="ActivateTreeSelection"
-                                  SelectedItemChanged="ExplorerSelectionChanged" ItemsPanel="{StaticResource ExplorerPanel}"
+                                  SelectedItemChanged="ExplorerSelectionChanged" ItemsPanel="{StaticResource ExplorerPanel}" PreviewTextInput="ExplorerTypeAhead"
                                   PreviewMouseDown="SelectExplorerItemOnRightClick">
                             <TreeView.ItemContainerStyle>
                                 <Style TargetType="TreeViewItem">
@@ -699,9 +699,14 @@
                                     <MenuItem Uid="UnloadProject" Header="Unload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
                                     <MenuItem Uid="ReloadProject" Header="Reload project" Click="ToggleProjectLoad" Visibility="Collapsed"/>
                                     <MenuItem Uid="ConfigurationManager" Header="Configuration Manager..." Click="ShowConfigurationManager" Visibility="Collapsed"/>
+                                    <MenuItem Uid="NativeAddMenu" Header="Add" Visibility="Collapsed">
+                                        <MenuItem Uid="NativeNewItem" Header="New Item..." Click="AddNativeItem"/>
+                                        <MenuItem Uid="NativeExistingItem" Header="Existing Item..." Click="AddNativeItem"/>
+                                        <MenuItem Uid="NativeClass" Header="Class..." Click="AddNativeItem"/>
+                                    </MenuItem>
                                     <MenuItem Uid="AddMenu" Header="Add" Visibility="Collapsed">
-                                        <MenuItem Header="New Project..." IsEnabled="False"/>
-                                        <MenuItem Header="Existing Project..." IsEnabled="False"/>
+                                        <MenuItem Uid="AddNewProject" Header="New Project..." Click="AddProjectToSolution"/>
+                                        <MenuItem Uid="AddExistingProject" Header="Existing Project..." Click="AddProjectToSolution"/>
                                         <MenuItem Header="New Item..." IsEnabled="False"/>
                                         <MenuItem Uid="AddExistingItem" Header="Existing Item..." Click="AddExistingSolutionItems"/>
                                         <MenuItem Header="New Solution Folder" IsEnabled="False"/>

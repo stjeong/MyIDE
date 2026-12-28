@@ -48,7 +48,7 @@ public partial class MainWindow
             {
                 // CreateNew: never over a file that appeared since the name was checked.
                 await using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-                await stream.WriteAsync(new UTF8Encoding(false).GetBytes(
+                await stream.WriteAsync(NewFileEncoding.Bytes(
                     withMain ? (go ? GoMainFile : PythonMainScript).ReplaceLineEndings(Environment.NewLine) : ""));
             }
         }

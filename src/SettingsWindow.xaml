@@ -44,6 +44,12 @@
                         <TextBlock Text="오른쪽:" VerticalAlignment="Center" Margin="16,0,8,0"/>
                         <TextBox x:Name="PaddingRightBox" Width="50" Padding="4" MaxLength="3" AutomationProperties.Name="오른쪽 여백"/>
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <Label Content="새 파일 인코딩" Target="{Binding ElementName=NewFileEncodingPicker}" Padding="0"
+                               VerticalAlignment="Center" Foreground="{DynamicResource BrushEDF0F6}" Margin="0,0,10,0"/>
+                        <ComboBox x:Name="NewFileEncodingPicker" MinWidth="200"
+                                  ToolTip="탐색기에서 새 파일을 추가할 때 쓰는 인코딩입니다. ANSI는 Windows의 현재 언어 코드 페이지입니다."/>
+                    </StackPanel>
                 </StackPanel>
             </TabItem>
             <TabItem x:Name="ColorPage" Header="Fonts and Colors">

@@ -423,7 +423,18 @@ public partial class MainWindow
                 kind.Tag = isSolutionFolder ? node : null;
                 kind.IsEnabled = isSolutionFolder && solutionLoad is null && projectOperation is null && !renaming;
             }
+            // A project, new or one that is there already, is added to the solution itself.
+            else if (kind.Uid is "AddNewProject" or "AddExistingProject")
+                kind.IsEnabled = isSolution && solutionLoad is null && projectOperation is null && !renaming;
         }
+
+        // "Add" of a C++ project: a new file, files that are there already, or a class.
+        var nativeAdd = Entry("NativeAddMenu");
+        var isNative = isProject && !node.IsUnloaded && node.PathHint is { } nativePath && NativeProject.Is(nativePath);
+        nativeAdd.Visibility = isNative ? Visibility.Visible : Visibility.Collapsed;
+        nativeAdd.IsEnabled = solutionLoad is null && projectOperation is null && !renaming;
+        foreach (var kind in nativeAdd.Items.OfType<MenuItem>())
+            kind.Tag = isNative ? node : null;
 
         // "Configuration Manager..." of the solution, below its builds.
         var manager = Entry("ConfigurationManager");
@@ -443,8 +454,10 @@ public partial class MainWindow
             : isProject
             // An unloaded project has no builds, so no line below them either.
             // "Properties" is the last, below a line of its own.
-            ? [.. builds, publish, .. node.IsUnloaded ? (object[])[] : [new Separator()], .. loads, copy, new Separator(), item,
-               .. entries.Where(menu => menu != item && menu != copy && menu != publish && menu != properties && !builds.Contains(menu) && !loads.Contains(menu)),
+            ? [.. builds, publish, .. isNative ? [new Separator(), nativeAdd] : (object[])[],
+               .. node.IsUnloaded ? (object[])[] : [new Separator()], .. loads, copy, new Separator(), item,
+               .. entries.Where(menu => menu != item && menu != copy && menu != publish && menu != properties && !builds.Contains(menu) && !loads.Contains(menu) &&
+                   !(isNative && menu == nativeAdd)),
                .. hasProperties ? [new Separator()] : (object[])[], properties]
             : [.. first, .. entries.Where(menu => !first.Contains(menu) && menu != add), add];
         // "Delete" stands above the entries that open the folder, with a line between them.
@@ -494,44 +507,74 @@ public partial class MainWindow
         }
     }
 
-    // Opens a directory in TinyExplorer ("texp <path>") when the Start menu has it, otherwise in File Explorer.
+    // Opens a directory in TinyExplorer when the Start menu has it, otherwise in File Explorer.
     // file: the file the command is about, if any; TinyExplorer is given its path rather than the directory's.
     internal static ProcessStartInfo FolderCommand(string directory, string? file = null)
     {
-        if (HasTinyExplorer())
+        // The program itself, as its shortcut names it: "TinyExplorer.exe --add <path>".
+        var program = TinyExplorerPath();
+        var start = new ProcessStartInfo(program ?? "explorer.exe") { UseShellExecute = false };
+        if (program is not null)
         {
-            // Through the command interpreter, as typed at a prompt: texp may be a batch file on the PATH.
-            return new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe")
-            {
-                Arguments = $"/c texp {Quote}{file ?? directory}{Quote}",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            start.WorkingDirectory = Path.GetDirectoryName(program)!;
+            start.ArgumentList.Add("--add");
+            start.ArgumentList.Add(file ?? directory);
         }
-
-        var start = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
-        start.ArgumentList.Add(directory);
+        else
+            start.ArgumentList.Add(directory);
         return start;
     }
 
     private const char Quote = '"';
 
-    private static bool HasTinyExplorer()
+    // The program a "TinyExplorer*.lnk" of the Start menu starts; null when there is no such
+    // shortcut, or the program it names is gone. Looked for each time: it may be installed meanwhile.
+    private static string? TinyExplorerPath()
     {
         foreach (var folder in new[] { Environment.SpecialFolder.StartMenu, Environment.SpecialFolder.CommonStartMenu })
         {
             try
             {
                 var menu = Environment.GetFolderPath(folder);
-                if (menu.Length > 0 && Directory.EnumerateFiles(menu, "TinyExplorer*.lnk", SearchOption.AllDirectories).Any())
-                    return true;
+                if (menu.Length == 0)
+                    continue;
+                foreach (var shortcut in Directory.EnumerateFiles(menu, "TinyExplorer*.lnk", AppLog.StartMenuSearch))
+                {
+                    if (ShortcutTarget(shortcut) is { } target && File.Exists(target))
+                        return target;
+                }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 Trace.TraceWarning("Could not read the Start menu: {0}", error.Message);
             }
         }
-        return false;
+        return null;
+    }
+
+    // What a shortcut (.lnk) starts, asked of the shell.
+    private static string? ShortcutTarget(string shortcut)
+    {
+        object? shell = null;
+        try
+        {
+            if (Type.GetTypeFromProgID("WScript.Shell") is not { } type)
+                return null;
+            shell = Activator.CreateInstance(type);
+            dynamic link = ((dynamic)shell!).CreateShortcut(shortcut);
+            return link.TargetPath is string { Length: > 0 } target ? target : null;
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or MissingMethodException
+            or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("Could not read the shortcut {0}: {1}", shortcut, error.Message);
+            return null;
+        }
+        finally
+        {
+            if (shell is not null)
+                Marshal.ReleaseComObject(shell);
+        }
     }
 
     private void OpenExplorerTerminal(object sender, RoutedEventArgs e)

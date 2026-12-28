@@ -47,7 +47,7 @@ internal static class NewCppProject
 
     // Gives the path of the solution made.
     public static async Task<string> CreateAsync(CppPlatform platform, CppProjectKind kind, CppStandardChoice standard, string name,
-        string directory)
+        string directory, bool withSolution = true)
     {
         name = name.Trim();
         if (name.Length == 0 || name is "." or ".." || name.EndsWith('.') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
@@ -55,8 +55,17 @@ internal static class NewCppProject
         if (!Path.IsPathFullyQualified(directory))
             throw new ArgumentException("프로젝트 폴더의 전체 경로를 입력하세요.");
         directory = Path.GetFullPath(directory);
+        // With a solution: the solution file is in the folder chosen and the project in a folder
+        // of its own name below it. Without one the project is in the folder chosen itself.
+        var solution = Path.Combine(directory, name + ".sln");
+        if (withSolution)
+        {
+            if (File.Exists(solution))
+                throw new IOException($"같은 이름의 솔루션 파일이 이미 있습니다.\n{solution}");
+            directory = Path.Combine(directory, name);
+        }
         if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
-            throw new IOException("새 폴더나 비어 있는 폴더를 선택하세요.");
+            throw new IOException(withSolution ? $"프로젝트를 만들 폴더가 비어 있지 않습니다.\n{directory}" : "새 폴더나 비어 있는 폴더를 선택하세요.");
 
         // What a name in the code can be: MY_LIB for "My-Lib".
         var symbol = new string([.. name.Select(letter => char.IsAsciiLetterOrDigit(letter) ? letter : '_')]);
@@ -80,7 +89,9 @@ internal static class NewCppProject
             await File.WriteAllTextAsync(Path.Combine(directory, file), linux ? text : text.Replace("\n", "\r\n"),
                 linux ? new UTF8Encoding(false) : withMark);
         }
-        var solution = Path.Combine(directory, name + ".sln");
+        // For a solution that is open: the project alone, which that solution is then given.
+        if (!withSolution)
+            return projectPath;
         ProjectSolution.Write(solution, projectPath);
         return solution;
     }

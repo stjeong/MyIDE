@@ -17,25 +17,39 @@ public partial class NewProjectWindow : Window
     // The folder each page proposes from its name, until the user writes another.
     private string automaticDirectory = "", automaticCppDirectory = "", automaticFolderDirectory = "";
     private bool creating, dotNetReady;
+    // The folder box of the page that is shown.
+    private TextBox? shownDirectory;
     private int frameworkRequest;
     // The solution file made, or the folder of a project that has none.
     public string? SolutionPath { get; private set; }
     // The language of the folder project made; null: a solution was.
     internal FolderProjectType? FolderType { get; private set; }
+    // The project file made, when the window was opened to add a project to the solution that is open.
+    public string? ProjectPath { get; private set; }
+    private readonly bool forSolution;
 
     // baseDirectory: where the folder of the project is proposed in; the documents folder when null.
-    public NewProjectWindow(string? baseDirectory = null)
+    // forSolution: the project is for the solution that is open, so no solution is made with it,
+    // and the languages whose project is a folder are not offered.
+    public NewProjectWindow(string? baseDirectory = null, bool forSolution = false)
     {
+        this.forSolution = forSolution;
         this.baseDirectory = baseDirectory is not null && Directory.Exists(baseDirectory)
             ? baseDirectory : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         InitializeComponent();
         WebLinks.Attach(Feedback);
+        if (forSolution)
+        {
+            Title = "Add New Project";
+            PythonTab.Visibility = GoTab.Visibility = Visibility.Collapsed;
+        }
         ProjectName.Text = "MyProject";
         CppStandardPicker.ItemsSource = NewCppProject.Standards;
         CppStandardPicker.SelectedItem = NewCppProject.Standards.First(standard => standard.Label == "C++20");
         ShowCppKinds();
         CppName.Text = "MyProject";
         FolderName.Text = "MyProject";
+        shownDirectory = ProjectDirectory;
         Loaded += LoadTemplates;
         Closing += (_, e) => e.Cancel = creating;
         DpiChanged += (_, _) => InvalidateMeasure();
@@ -116,6 +130,16 @@ public partial class NewProjectWindow : Window
         if (CppOptions is null || Options is null || FolderOptions is null)
             return;
         var folder = FolderPage;
+        // A folder the user wrote on the page that is left goes along to the page that is shown;
+        // one that was only proposed from the name does not, so each page keeps its own proposal.
+        var target = OnCppPage ? CppDirectory : folder is not null ? FolderDirectory : ProjectDirectory;
+        if (shownDirectory is { } left && !ReferenceEquals(left, target))
+        {
+            var proposed = left == CppDirectory ? automaticCppDirectory : left == FolderDirectory ? automaticFolderDirectory : automaticDirectory;
+            if (left.Text != proposed && left.Text.Trim().Length > 0)
+                target.Text = left.Text;
+        }
+        shownDirectory = target;
         CppOptions.Visibility = OnCppPage ? Visibility.Visible : Visibility.Collapsed;
         FolderOptions.Visibility = folder is not null ? Visibility.Visible : Visibility.Collapsed;
         Options.Visibility = OnCppPage || folder is not null ? Visibility.Collapsed : Visibility.Visible;
@@ -183,7 +207,7 @@ public partial class NewProjectWindow : Window
         creating = true;
         EnablePages(false);
         CreateButton.IsEnabled = CancelButton.IsEnabled = false;
-        Feedback.Text = folder is not null ? "프로젝트 폴더를 만드는 중…" : "프로젝트와 솔루션을 만드는 중…";
+        Feedback.Text = folder is not null ? "프로젝트 폴더를 만드는 중…" : forSolution ? "프로젝트를 만드는 중…" : "프로젝트와 솔루션을 만드는 중…";
         try
         {
             if (folder is { } type)
@@ -196,13 +220,15 @@ public partial class NewProjectWindow : Window
                 SolutionPath = await NewCppProject.CreateAsync(
                     LinuxPlatform.IsChecked == true ? CppPlatform.Linux : CppPlatform.Windows,
                     ((KindOption)CppKindPicker.SelectedItem).Kind, (CppStandardChoice)CppStandardPicker.SelectedItem,
-                    CppName.Text, CppDirectory.Text.Trim());
+                    CppName.Text, CppDirectory.Text.Trim(), withSolution: !forSolution);
             }
             else
             {
                 var framework = (FrameworkPicker.SelectedItem as FrameworkOption)?.Value;
-                SolutionPath = await NewProject.CreateAsync(template!, ProjectName.Text, ProjectDirectory.Text.Trim(), framework);
+                SolutionPath = await NewProject.CreateAsync(template!, ProjectName.Text, ProjectDirectory.Text.Trim(), framework, withSolution: !forSolution);
             }
+            if (forSolution)
+                (ProjectPath, SolutionPath) = (SolutionPath, null);
             creating = false;
             DialogResult = true;
         }

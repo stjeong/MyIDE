@@ -15,6 +15,8 @@ internal sealed record AppSettings(bool OpenLastSolutionOnStartup = false, bool 
     bool ShowProjectProblems = true, bool ShowErrorProblems = true, bool ShowWarningProblems = true, bool UseMsBuildServer = false, bool TrackActiveItem = true,
     // "MSBuild 출력 수준": Quiet, Minimal, Normal, Detailed or Diagnostic, as the -verbosity of MSBuild.
     string BuildVerbosity = "Minimal",
+    // "새 파일 인코딩": one of NewFileEncoding.Names.
+    string NewFileEncoding = MyIDE.NewFileEncoding.Default,
     // "word wrap" of the build output.
     bool WrapBuildOutput = false,
     // "확장": whether the scripts of a style sheet (msxsl:script) may run when XmlCodeGenerator transforms.

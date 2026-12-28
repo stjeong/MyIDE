@@ -197,6 +197,110 @@ internal static partial class ProjectSolution
         static string Braced(Guid id) => id.ToString("B").ToUpperInvariant();
     }
 
+    // The text of a solution with the project in it, and with the projects that one refers to:
+    // each on a Project line of its own and with a row for every configuration of the solution.
+    // Added: how many the solution did not have yet.
+    public static (string Text, int Added) Add(string text, string solutionPath, string projectPath)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(solutionPath))!;
+        var newline = text.Contains("\r\n") ? "\r\n" : "\n";
+        var lines = text.Split('\n').Select(line => line.TrimEnd('\r')).ToList();
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<Guid>();
+        foreach (var line in lines)
+        {
+            if (SolutionLoader.ProjectLine().Match(line) is not { Success: true } match)
+                continue;
+            if (Guid.TryParse(match.Groups["id"].Value, out var id))
+                ids.Add(id);
+            try
+            {
+                paths.Add(Path.GetFullPath(Path.Combine(directory, match.Groups["path"].Value)));
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+            }
+        }
+        var entries = Collect(projectPath).Where(entry => !paths.Contains(entry.Path))
+            // The id a project states may be taken: a copy of another project has the same one.
+            .Select(entry => ids.Add(entry.Id) ? entry : entry with { Id = NewId() }).ToList();
+        if (entries.Count == 0)
+            return (text, 0);
+
+        int Find(string start, int from) => from < 0 ? -1
+            : lines.FindIndex(from, line => line.TrimStart().StartsWith(start, StringComparison.OrdinalIgnoreCase));
+        var global = lines.FindIndex(line => line.Trim() == "Global");
+        if (global < 0)
+        {
+            var end = lines.Count;
+            while (end > 0 && lines[end - 1].Trim().Length == 0)
+                end--;
+            lines.InsertRange(end, ["Global", "EndGlobal"]);
+            global = end;
+        }
+        // The configurations of the solution; one that has none yet takes those of the project.
+        var solutionPairs = new List<(string Name, string Platform)>();
+        var listed = Find("GlobalSection(SolutionConfigurationPlatforms)", global);
+        if (listed < 0)
+        {
+            solutionPairs = [.. entries[0].Pairs.Select(pair => (pair.Name, Platform: SolutionPlatform(pair.Platform)))
+                .DistinctBy(pair => (pair.Name.ToUpperInvariant(), pair.Platform.ToUpperInvariant()))];
+            listed = global + 1;
+            lines.InsertRange(listed, ["\tGlobalSection(SolutionConfigurationPlatforms) = preSolution",
+                .. solutionPairs.Select(pair => $"\t\t{pair.Name}|{pair.Platform} = {pair.Name}|{pair.Platform}"), "\tEndGlobalSection"]);
+        }
+        var listedEnd = Find("EndGlobalSection", listed);
+        if (listedEnd < 0)
+            throw new InvalidDataException("솔루션 파일의 구성 목록을 읽을 수 없습니다.");
+        if (solutionPairs.Count == 0)
+        {
+            foreach (var line in lines.Skip(listed + 1).Take(listedEnd - listed - 1))
+            {
+                var pair = line.Split('=')[0].Trim().Split('|');
+                if (pair.Length == 2 && pair[0].Length > 0 && pair[1].Length > 0)
+                    solutionPairs.Add((pair[0].Trim(), pair[1].Trim()));
+            }
+        }
+        var rows = Find("GlobalSection(ProjectConfigurationPlatforms)", global);
+        if (rows < 0)
+        {
+            rows = listedEnd + 1;
+            lines.InsertRange(rows, ["\tGlobalSection(ProjectConfigurationPlatforms) = postSolution", "\tEndGlobalSection"]);
+        }
+        var rowsEnd = Find("EndGlobalSection", rows);
+        if (rowsEnd < 0)
+            throw new InvalidDataException("솔루션 파일의 프로젝트 구성을 읽을 수 없습니다.");
+
+        var added = new List<string>();
+        foreach (var entry in entries)
+        {
+            foreach (var (name, platform) in solutionPairs)
+            {
+                // What the project has of that name; else the nearest it has.
+                var named = entry.Pairs.Where(pair => pair.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (named.Count == 0)
+                    named = entry.Pairs;
+                var match = named.FirstOrDefault(pair => SolutionPlatform(pair.Platform).Equals(platform, StringComparison.OrdinalIgnoreCase));
+                var chosen = match.Name is null ? named[0] : match;
+                var own = entry.Type.StartsWith("8BC9", StringComparison.Ordinal) ? chosen.Platform
+                    : chosen.Platform.Equals("AnyCPU", StringComparison.OrdinalIgnoreCase) ? "Any CPU" : chosen.Platform;
+                added.Add($"\t\t{Braced(entry.Id)}.{name}|{platform}.ActiveCfg = {chosen.Name}|{own}");
+                added.Add($"\t\t{Braced(entry.Id)}.{name}|{platform}.Build.0 = {chosen.Name}|{own}");
+            }
+        }
+        lines.InsertRange(rowsEnd, added);
+        // The projects themselves: after those the solution has, which is where "Global" begins.
+        lines.InsertRange(global, entries.SelectMany(entry => new[]
+        {
+            $"Project(\"{{{entry.Type}}}\") = \"{entry.Name}\", \"{Path.GetRelativePath(directory, entry.Path)}\", \"{Braced(entry.Id)}\"",
+            "EndProject"
+        }));
+        return (string.Join(newline, lines), entries.Count);
+
+        static string Braced(Guid id) => id.ToString("B").ToUpperInvariant();
+        static Guid NewId() => Guid.NewGuid();
+    }
+
     // Tells that the project has no solution and asks where one is to be made. The path of the
     // solution that was written, or null when the user gave up.
     public static string? AskAndCreate(Window owner, string projectPath)

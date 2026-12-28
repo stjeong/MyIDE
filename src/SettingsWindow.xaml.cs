@@ -49,6 +49,17 @@ public partial class SettingsWindow : Window
         init => XsltScriptsOption.IsChecked = value;
     }
 
+    // One of NewFileEncoding.Names.
+    public string NewFileEncoding
+    {
+        get => NewFileEncodingPicker.SelectedItem as string ?? MyIDE.NewFileEncoding.Default;
+        init
+        {
+            NewFileEncodingPicker.ItemsSource = MyIDE.NewFileEncoding.Names;
+            NewFileEncodingPicker.SelectedItem = MyIDE.NewFileEncoding.Known(value);
+        }
+    }
+
     // "Quiet", "Minimal", "Normal", "Detailed" or "Diagnostic".
     public string BuildVerbosity
     {

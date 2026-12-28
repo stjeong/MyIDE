@@ -84,6 +84,14 @@ internal static class AppLog
         }
     }
 
+    // How the Start menu is searched: a folder that may not be read is passed over, and so is a
+    // junction. A Korean Windows has one ("프로그램", for "Programs") that refuses to be listed,
+    // and a search of all directories stops at it with an exception before it finds anything.
+    internal static readonly EnumerationOptions StartMenuSearch = new()
+    {
+        RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint
+    };
+
     // The program a shortcut of that name in the Start menu starts; null when there is none.
     private static string? FindInStartMenu(string name)
     {
@@ -91,7 +99,7 @@ internal static class AppLog
         {
             foreach (var folder in new[] { Environment.SpecialFolder.StartMenu, Environment.SpecialFolder.CommonStartMenu }
                          .Select(Environment.GetFolderPath).Where(Directory.Exists))
-            foreach (var shortcut in Directory.EnumerateFiles(folder, "*.lnk", SearchOption.AllDirectories)
+            foreach (var shortcut in Directory.EnumerateFiles(folder, "*.lnk", StartMenuSearch)
                          .Where(file => Path.GetFileNameWithoutExtension(file).Equals(name, StringComparison.OrdinalIgnoreCase)))
             {
                 if (Type.GetTypeFromProgID("WScript.Shell") is not { } type || Activator.CreateInstance(type) is not { } shell)

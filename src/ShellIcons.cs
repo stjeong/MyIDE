@@ -17,6 +17,8 @@ public static class ShellIcons
     public static ImageSource? OfFile(string path)
     {
         var extension = System.IO.Path.GetExtension(path);
+        if (CppIcons.Of(extension) is { } drawn)
+            return drawn;
         lock (files)
         {
             if (!files.TryGetValue(extension, out var image))

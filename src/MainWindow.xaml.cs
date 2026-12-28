@@ -115,6 +115,14 @@ public partial class MainWindow : Window
         {
             if (args.Length == 3 && Enum.TryParse<FolderProjectType>(args[2], out var type) && Directory.Exists(args[1]))
                 await LoadFolderAsync(args[1], type);
+            else if (TomlFolder(args[1]) is { } folder)
+            {
+                // A .toml file (pyproject.toml, Cargo.toml, …) stands for the folder it is in: that
+                // folder opens as a project, with the file in an editor.
+                await LoadFolderAsync(folder, null);
+                if (folderProject is not null && !closing)
+                    await OpenEditorAsync(Path.GetFullPath(args[1]), null);
+            }
             else
                 await OpenProjectAsync(args[1]);
             return;
@@ -131,12 +139,26 @@ public partial class MainWindow : Window
             await OpenProjectAsync(path);
     }
 
+    // The folder of a .toml file that exists, or null for any other path.
+    private static string? TomlFolder(string path)
+    {
+        try
+        {
+            return Path.GetExtension(path).Equals(".toml", StringComparison.OrdinalIgnoreCase) && File.Exists(path)
+                ? Path.GetDirectoryName(Path.GetFullPath(path)) : null;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
     private Dictionary<string, string>? SyntaxColors() => settings.DarkTheme ? settings.DarkColors : settings.LightColors;
 
     private void ShowSettings(object sender, RoutedEventArgs e)
     {
         var dialog = new SettingsWindow(settings.OpenLastSolutionOnStartup, settings.DarkTheme, SyntaxColors(),
-            EditorLanguages.Resolve(settings), settings.EditorPaddingLeft, settings.EditorPaddingRight) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts, BuildVerbosity = settings.BuildVerbosity };
+            EditorLanguages.Resolve(settings), settings.EditorPaddingLeft, settings.EditorPaddingRight) { Owner = this, UseMsBuildServer = settings.UseMsBuildServer, TrackActiveItem = settings.TrackActiveItem, AllowXsltScripts = settings.AllowXsltScripts, BuildVerbosity = settings.BuildVerbosity, NewFileEncoding = settings.NewFileEncoding };
         if (dialog.ShowDialog() != true)
             return;
 
@@ -146,7 +168,7 @@ public partial class MainWindow : Window
             OpenLastSolutionOnStartup = dialog.OpenLastSolution, Languages = dialog.Languages,
             EditorPaddingLeft = dialog.PaddingLeft, EditorPaddingRight = dialog.PaddingRight,
             UseMsBuildServer = dialog.UseMsBuildServer, TrackActiveItem = dialog.TrackActiveItem,
-            AllowXsltScripts = dialog.AllowXsltScripts, BuildVerbosity = dialog.BuildVerbosity
+            AllowXsltScripts = dialog.AllowXsltScripts, BuildVerbosity = dialog.BuildVerbosity, NewFileEncoding = dialog.NewFileEncoding
         };
         updated = settings.DarkTheme ? updated with { DarkColors = colors } : updated with { LightColors = colors };
         try
@@ -169,6 +191,7 @@ public partial class MainWindow : Window
         EditorLanguages.Apply(settings);
         ProjectBuild.UseMsBuildServer = settings.UseMsBuildServer;
         ProjectBuild.Verbosity = settings.BuildVerbosity ?? "Minimal";
+        NewFileEncoding.Current = NewFileEncoding.Known(settings.NewFileEncoding);
     }
 
     private void ApplyTheme()
