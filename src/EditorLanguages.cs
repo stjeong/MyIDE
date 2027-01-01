@@ -22,7 +22,7 @@ internal static class EditorLanguages
     public static readonly IReadOnlyList<string> Names = ["C#", "C/C++", "JSON", "Python", "Go", PlainText];
 
     private static readonly Dictionary<string, TextEditorOptions> Options =
-        Names.ToDictionary(name => name, _ => new TextEditorOptions { ConvertTabsToSpaces = true });
+        Names.ToDictionary(name => name, _ => new TextEditorOptions { ConvertTabsToSpaces = true, AllowScrollBelowDocument = true });
     private static Dictionary<string, LanguageSettings> current = Names.ToDictionary(name => name, Default);
 
     public static LanguageSettings Default(string name) => new(WordWrap: name == PlainText);

@@ -44,6 +44,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => FollowDeskInfoTheme();
         AcceptFileDrops();
         PreviewKeyDown += DebugKeyDown;
+        problems.CollectionChanged += (_, _) => MarkProblemsSoon();
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.F && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
@@ -450,6 +451,7 @@ public partial class MainWindow : Window
             Status.Text = $"{solution.Projects.Count}개 C# 프로젝트 · 읽기 실패 {failures}개";
             // The list of a solution opened before is not this one's.
             ResetProblems();
+            RestoreProblems(solution.Root.PathHint!);
             if (failures > 0)
             {
                 ShowBottomPane(findResults: false);
@@ -623,6 +625,7 @@ public partial class MainWindow : Window
             pendingSelection = null;
             await RestoreOpenEditorsAsync(project.StatePath, token);
             token.ThrowIfCancellationRequested();
+            RestoreProblems(project.StatePath);
             Status.Text = $"{project.Name} · {project.TypeName} · 파일 {files}개";
             if (!historySaved)
                 Status.Text += " · 최근 프로젝트 저장 실패";

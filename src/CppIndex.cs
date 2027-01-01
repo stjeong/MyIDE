@@ -959,6 +959,17 @@ internal static class CppIndex
         }
     }
 
+    // Whether the scope, as "geo::Shape", is a class, structure or union and not a namespace.
+    public static bool IsType(string scope)
+    {
+        if (scope.Length == 0)
+            return false;
+        Build();
+        return byName.TryGetValue(LastOf(scope), out var declared) &&
+               declared.Any(found => found.Symbol.Kind is CppSymbolKind.Class or CppSymbolKind.Struct or CppSymbolKind.Union) &&
+               !declared.Any(found => found.Symbol.Kind == CppSymbolKind.Namespace);
+    }
+
     // What a type, or a namespace, of that name holds: its own members and those of its bases;
     // for a typedef, those of the type it stands for.
     public static List<(string File, CppSymbol Symbol)> Members(string type)

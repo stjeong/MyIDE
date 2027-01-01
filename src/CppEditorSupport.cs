@@ -15,7 +15,7 @@ namespace MyIDE;
 
 // Syntax colors, completion and "go to definition" for a C or C++ file. The words that count as
 // keywords are those of a standard: the newest, or the one the project of the file compiles it with.
-internal sealed class CppEditorSupport
+internal sealed partial class CppEditorSupport
 {
     private const int MaximumSuggestions = 300;
     private static readonly ConditionalWeakTable<TextEditor, CppEditorSupport> Known = [];
@@ -65,6 +65,7 @@ internal sealed class CppEditorSupport
             reread.Start();
         };
         editor.Loaded += (_, _) => _ = RequestIndex();
+        WatchHover();
     }
 
     public static bool Handles(string path) => CppLanguage.Handles(path);
@@ -358,26 +359,9 @@ internal sealed class CppEditorSupport
         {
             var word = text[start..end];
             var context = new CppContext(text);
-            var at = context.TokenBefore(end);
-            var before = at - 1;
-            var operation = context.Op(before, '.') ? "." : context.Op(before, '>') && context.Op(before - 1, '-') ? "->"
-                : context.Op(before, ':') && context.Op(before - 1, ':') ? "::" : "";
-            List<(string File, CppSymbol Symbol)> candidates = [];
-            if (operation.Length > 0)
-            {
-                if (context.Resolve(before - (operation == "." ? 1 : 2), operation, start) is { } type)
-                    candidates = [.. CppIndex.Members(type.Type).Where(found => found.Symbol.Name == word)];
-            }
-            else
-            {
-                var local = context.LocalDeclaration(word, at);
-                if (local >= 0 && local != at)
-                    return new PythonNavigation.Target(file, context.Tokens[local].Start, word.Length);
-                if (local < 0 && context.EnclosingClass(start) is { Length: > 0 } owner)
-                    candidates = [.. CppIndex.Members(owner).Where(found => found.Symbol.Name == word)];
-            }
-            if (candidates.Count == 0)
-                candidates = [.. CppIndex.Find(word)];
+            var (local, candidates) = Lookup(context, word, start, end);
+            if (local >= 0)
+                return new PythonNavigation.Target(file, context.Tokens[local].Start, word.Length);
             if (candidates.Count == 0)
                 return null;
 
@@ -398,6 +382,51 @@ internal sealed class CppEditorSupport
                 .ThenBy(found => CppLanguage.IsHeader(found.File) == !wantDefinition ? 0 : 1).First();
             return new PythonNavigation.Target(best.File, best.Symbol.Start, Math.Max(1, CppIndex.LastOf(best.Symbol.Name).TrimStart('~').Length));
         });
+    }
+
+    // What the name between start and end may be: the token that declares it in its function
+    // (Local, else -1), or what the index knows by that name, the members of the type before "."
+    // and "->" and of the class around it first.
+    private static (int Local, List<(string File, CppSymbol Symbol)> Candidates) Lookup(CppContext context, string word, int start, int end)
+    {
+        var at = context.TokenBefore(end);
+        var before = at - 1;
+        var operation = context.Op(before, '.') ? "." : context.Op(before, '>') && context.Op(before - 1, '-') ? "->"
+            : context.Op(before, ':') && context.Op(before - 1, ':') ? "::" : "";
+        List<(string File, CppSymbol Symbol)> candidates = [];
+        if (operation.Length > 0)
+        {
+            if (context.Resolve(before - (operation == "." ? 1 : 2), operation, start) is { } type)
+                candidates = [.. CppIndex.Members(type.Type).Where(found => found.Symbol.Name == word)];
+        }
+        else
+        {
+            var local = context.LocalDeclaration(word, at);
+            if (local >= 0 && local != at)
+                return (local, candidates);
+            if (local < 0 && context.EnclosingClass(start) is { Length: > 0 } owner)
+                candidates = [.. CppIndex.Members(owner).Where(found => found.Symbol.Name == word)];
+        }
+        if (candidates.Count == 0)
+        {
+            candidates = [.. CppIndex.Find(word)];
+            if (operation.Length == 0)
+            {
+                // A name that stands alone is not a member of some class elsewhere, as the
+                // Scaling of a structure of a header of Windows where a function Scaling is called.
+                var free = candidates.Where(found => !CppIndex.IsType(found.Symbol.Scope)).ToList();
+                if (free.Count > 0)
+                    candidates = free;
+                // And what is called is not a variable, when there is something else of the name.
+                if (context.Op(at + 1, '('))
+                {
+                    var callable = candidates.Where(found => found.Symbol.Kind != CppSymbolKind.Variable).ToList();
+                    if (callable.Count > 0)
+                        candidates = callable;
+                }
+            }
+        }
+        return (-1, candidates);
     }
 
     private sealed class Suggestion(string text, string description) : ICompletionData

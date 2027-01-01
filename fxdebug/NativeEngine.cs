@@ -181,6 +181,12 @@ namespace FxDebug
         private string programPath;
         private bool entryPending;
         private int processId, nextBreakpoint = 1, nextEntry = 1, stepsOut;
+        // Of a step into: it goes on by itself through the code without source that lies between
+        // the call and the function, and after such code has been left, with what is left of the line.
+        private bool steppingIn;
+        private int stepsOn;
+        // Where the program is again once the code without source has been left.
+        private string leftTo;
         private uint[] threads = new uint[0];
 
         public uint[] Threads => threads;
@@ -433,15 +439,43 @@ namespace FxDebug
             var wasStepping = stepping;
             stepping = false;
             var current = ReadThreads(forPause);
-            if (callbacks.Event == 0 && wasStepping && stepsOut < 4 && TopHasNoSource())
+            var cameBack = leftTo;
+            leftTo = null;
+            if (callbacks.Event == 0 && wasStepping && TopWithoutSource() is string top)
             {
-                // A step ended in code without source, as that of the runtime library: out of it.
-                stepsOut++;
+                if (steppingIn && stepsOn < 16 && top.Contains("!ILT+"))
+                {
+                    // With incremental linking, as in a Debug build, a call goes to a jump to the
+                    // function, which has no line: one more step is the function itself.
+                    stepsOn++;
+                    stepping = true;
+                    Resume("t");
+                    return;
+                }
+                if (stepsOut < 4)
+                {
+                    // A step ended in code without source, as that of the runtime library: out of it.
+                    stepsOut++;
+                    stepping = true;
+                    if (steppingIn)
+                        leftTo = Address("@$ra");
+                    Resume("gu");
+                    return;
+                }
+            }
+            // Out of it, in the middle of the line that called it: the step into goes on, as the
+            // line may call more. Not when the program stopped elsewhere, as at a breakpoint in
+            // code of its own that was called from there.
+            if (wasStepping && steppingIn && cameBack != null && stepsOn < 16 && !forPause &&
+                callbacks.Event != EventException && Address("@$ip") == cameBack)
+            {
+                stepsOn++;
                 stepping = true;
-                Resume("gu");
+                Resume("t");
                 return;
             }
             stepsOut = 0;
+            stepsOn = 0;
             if (forPause)
                 Stopped?.Invoke("pause", current, null);
             else if (callbacks.Event == EventBreakpoint || breakIn)
@@ -494,15 +528,43 @@ namespace FxDebug
             return current;
         }
 
-        private bool TopHasNoSource()
+        // The name of the innermost frame when it has no source; null when it has. Lines of a file
+        // that is not on this computer, as those of the runtime library, are no source either.
+        private string TopWithoutSource()
         {
             foreach (var line in Run("kn 1").Split('\n'))
             {
                 var frame = FrameLine.Match(line.Replace("(Inline Function)", "(Inline)").TrimEnd('\r'));
                 if (frame.Success)
-                    return !frame.Groups[3].Success;
+                    return frame.Groups[3].Success && SourceExists(frame.Groups[3].Value) ? null : frame.Groups[2].Value;
             }
-            return false;
+            return null;
+        }
+
+        private readonly Dictionary<string, bool> sourceFiles = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        private bool SourceExists(string file)
+        {
+            if (!sourceFiles.TryGetValue(file, out var exists))
+            {
+                try
+                {
+                    exists = File.Exists(file);
+                }
+                catch (Exception error) when (error is ArgumentException || error is NotSupportedException)
+                {
+                    exists = false;
+                }
+                sourceFiles[file] = exists;
+            }
+            return exists;
+        }
+
+        // The value of an expression that is an address, in hexadecimal; null when it has none.
+        private string Address(string expression)
+        {
+            var value = Regex.Match(Run("? " + expression), @"=\s*([0-9a-fA-F`]+)");
+            return value.Success ? value.Groups[1].Value.Replace("`", "").TrimStart('0') : null;
         }
 
         private void Resume(string command)
@@ -617,6 +679,9 @@ namespace FxDebug
                 interruptForWork = false;
             stepping = true;
             stepsOut = 0;
+            stepsOn = 0;
+            steppingIn = kind == "stepIn";
+            leftTo = null;
             Resume(kind == "stepIn" ? "t" : kind == "stepOut" ? "gu" : "p");
         }, query: true);
 

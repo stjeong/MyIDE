@@ -288,13 +288,7 @@ public partial class MainWindow
         }
         // The program of this session is the port; it has no arguments or directory of this computer.
         var session = DapDebugger.DotNet(AndroidDebugPort.ToString(), [], directory, new Dictionary<string, string>());
-        session.Output += (text, _) =>
-        {
-            if (closing)
-                return;
-            BuildOutput.AppendText(text);
-            BuildOutput.ScrollToEnd();
-        };
+        session.Output += (text, _) => AppendDebugOutput(text);
         var start = new ProcessStartInfo(tool) { WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add($"--server={session.Port}");
         start.ArgumentList.Add("--mono");

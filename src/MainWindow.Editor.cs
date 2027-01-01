@@ -199,6 +199,7 @@ public partial class MainWindow
     {
         var editor = CreateTextEditor(file.Text, path, wrap: true);
         WatchOnHover(editor);
+        _ = new ProblemSquiggles(editor, path);
         CSharpEditorSupport.ProjectContextOf ??= CompletionContextOf;
         CSharpEditorSupport.HoverSuppressed ??= () => debugger is { IsStopped: true };
         var csharp = Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase)

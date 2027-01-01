@@ -19,6 +19,7 @@ public partial class MainWindow
     {
         if (debugger is null)
         {
+            RememberBottomTab();
             if (activeSolution is not null)
                 _ = RunStartupProjectAsync(debug: true);
             else if (CanDebug)
@@ -114,7 +115,10 @@ public partial class MainWindow
             return;
 
         if (key == Key.F5 && !shift && debugger is null && activeSolution is not null)
+        {
+            RememberBottomTab();
             _ = RunStartupProjectAsync(debug: true);
+        }
         else if (key == Key.F5 && !shift && (debugger is null ? CanDebug : debugger.IsStopped))
             StartOrContinueDebug(this, e);
         else if (key == Key.F5 && shift && debugger is not null)
@@ -145,6 +149,16 @@ public partial class MainWindow
         StepOverButton.IsEnabled = StepIntoButton.IsEnabled = StepOutButton.IsEnabled = stopped;
     }
 
+    // The tab of the pane under the editors that was shown when debugging was asked for, before the
+    // build that precedes it put the build output there. It is shown again when debugging ends.
+    private RadioButton? tabBeforeDebug;
+
+    private RadioButton? CheckedBottomTab() =>
+        new[] { BuildOutputTab, ErrorListTab, FindResultsTab, FindResultsTab2, FindResultsTab3, DebugTab, BreakpointsTab }
+            .FirstOrDefault(tab => tab.IsChecked == true);
+
+    private void RememberBottomTab() => tabBeforeDebug = CheckedBottomTab();
+
     // start: the command that runs the script, with the helper of the debugger already in it.
     private void StartDebugging(RunConfiguration configuration, IDebugSession session, ProcessStartInfo start)
     {
@@ -163,6 +177,10 @@ public partial class MainWindow
 
         debugger = session;
         debugName = configuration.Name;
+        var previousTab = tabBeforeDebug ?? CheckedBottomTab();
+        tabBeforeDebug = null;
+        ShowBottomPane(findResults: false);
+        DebugTab.IsChecked = true;
         session.Failed += message =>
         {
             Status.Text = $"{debugName} · 디버그를 시작하지 못했습니다.";
@@ -198,12 +216,16 @@ public partial class MainWindow
         session.Ended += () =>
         {
             console.Dispose();
+            FlushDebugOutput();
             if (!ReferenceEquals(debugger, session))
                 return;
             debugger = null;
             ClearDebugState();
             if (!closing)
             {
+                // Not when another tab was chosen meanwhile: that one is what is wanted now.
+                if (DebugTab.IsChecked == true && previousTab is not null)
+                    previousTab.IsChecked = true;
                 Status.Text = $"{debugName} · 디버그 종료";
                 UpdateDebugUi();
             }
@@ -213,9 +235,10 @@ public partial class MainWindow
         session.Attach(console);
     }
 
-    // Puts the window before the others, as when the program being debugged stops. Windows lets
-    // a program take the foreground only from the one that has it, so for that moment the input
-    // of this window is joined to that of the window in front.
+    // Puts the window before the others, as when the program being debugged stops. The input of
+    // this window is never joined to that of the window in front (AttachThreadInput): that window
+    // is often the program being debugged, whose thread is stopped at the breakpoint, and a call
+    // that then waits for it never returns, with the button that would let it run again.
     private void BringToFront()
     {
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
@@ -226,12 +249,7 @@ public partial class MainWindow
         var front = GetForegroundWindow();
         if (front != handle)
         {
-            uint mine = GetCurrentThreadId(), other = front == 0 ? 0 : GetWindowThreadProcessId(front, out _);
-            var joined = other != 0 && other != mine && AttachThreadInput(mine, other, true);
-            BringWindowToTop(handle);
             SetForegroundWindow(handle);
-            if (joined)
-                AttachThreadInput(mine, other, false);
             if (GetForegroundWindow() != handle)
             {
                 // Refused: above the others for a moment puts it in view at least.
@@ -250,22 +268,11 @@ public partial class MainWindow
     private static extern bool SetForegroundWindow(nint window);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool BringWindowToTop(nint window);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool IsIconic(nint window);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ShowWindow(nint window, int command);
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(nint window, out uint process);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool AttachThreadInput(uint from, uint to, bool attach);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
 
     // What the status bar said when the program stopped.
     private string? stopStatus;

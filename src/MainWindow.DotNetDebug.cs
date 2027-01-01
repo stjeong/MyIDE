@@ -162,13 +162,7 @@ public partial class MainWindow
         var session = DapDebugger.DotNet(program, arguments, directory, environment);
         // What the program hands to the debugger (OutputDebugString) is shown with the build output;
         // what it writes itself goes to its own console.
-        session.Output += (text, _) =>
-        {
-            if (closing)
-                return;
-            BuildOutput.AppendText(text);
-            BuildOutput.ScrollToEnd();
-        };
+        session.Output += (text, _) => AppendDebugOutput(text);
         var start = new ProcessStartInfo(tool) { WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true };
         start.ArgumentList.Add("--native");
         start.ArgumentList.Add($"--server={session.Port}");
@@ -262,13 +256,7 @@ public partial class MainWindow
         else
             session = DapDebugger.DotNet(program, arguments, directory, environment, piped);
         // The program has no console of its own here: what it writes is shown with the build output.
-        session.Output += (text, _) =>
-        {
-            if (closing)
-                return;
-            BuildOutput.AppendText(text);
-            BuildOutput.ScrollToEnd();
-        };
+        session.Output += (text, _) => AppendDebugOutput(text);
         var start = new ProcessStartInfo(tool)
         {
             WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,

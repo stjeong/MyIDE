@@ -31,10 +31,14 @@ public partial class MainWindow
         foreach (var child in children)
         {
             child.WorkspaceKey = ChildKey(parent.WorkspaceKey, child, child.Name, child.PathHint);
-            child.IsExpanded = restoredExpanded.Contains(child.WorkspaceKey);
+            // "External Dependencies" of a C++ project always comes back closed.
+            child.IsExpanded = !IsExternalDependencies(child) && restoredExpanded.Contains(child.WorkspaceKey);
             RestoreTreeChildren(child, child.Children);
         }
     }
+
+    private static bool IsExternalDependencies(ExplorerNode node) =>
+        node is { IsExternal: true, IsDependency: false, Name: CppExternal.Name };
 
     private static string ChildKey(string parent, ExplorerNode node, string name, string? path)
     {
@@ -126,6 +130,7 @@ public partial class MainWindow
         // Where the window is goes with the solution or folder too, and so do the files that are open.
         WindowPlacement.Save(rename?.MapPath(path) ?? path, this);
         SaveOpenEditors(rename?.MapPath(path) ?? path, rename);
+        SaveProblems(rename?.MapPath(path) ?? path);
         var expanded = solutionLoad is null
             ? new HashSet<string>(StringComparer.Ordinal)
             : new HashSet<string>(restoredExpanded, StringComparer.Ordinal);

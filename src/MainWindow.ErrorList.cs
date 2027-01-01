@@ -142,8 +142,72 @@ public partial class MainWindow
     // Where in the list each error and warning is, by what makes it the same as another.
     private readonly Dictionary<string, int> problemRows = new(StringComparer.OrdinalIgnoreCase);
 
+    private bool markingProblems;
+
+    // The errors of the list are marked in the editors of their files; once for all that a build
+    // adds in one go.
+    private void MarkProblemsSoon()
+    {
+        if (markingProblems)
+            return;
+        markingProblems = true;
+        Dispatcher.BeginInvoke(() =>
+        {
+            markingProblems = false;
+            if (closing)
+                return;
+            ProblemSquiggles.Set([.. problems.Where(item => item.IsError && item.File is not null && item.Line > 0)
+                .Select(item => new ProblemSquiggles.Problem(item.File!, item.Line, item.Column, item.Message))]);
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    // The list goes with the solution or folder, as the open files do. Not while a build is
+    // filling it, and not the rows of projects that could not be read, which are found again.
+    private void SaveProblems(string workspacePath)
+    {
+        if (projectOperation is not null)
+            return;
+        new ProblemsState(problemsSince, [.. problems.Where(item => item.Code != LoadProblemCode)
+            .Select(item => new ProblemsState.Entry(item.IsProject, item.IsWarning, item.Code, item.Message, item.Project,
+                [.. item.Projects], item.File, item.Line, item.Column))]).Save(workspacePath);
+    }
+
+    // The errors and warnings of the last build, as they were when the solution or folder was left.
+    private void RestoreProblems(string workspacePath)
+    {
+        if (projectOperation is not null || ProblemsState.Read(workspacePath) is not { Problems.Length: > 0 } state)
+            return;
+        var kept = state.Problems.Where(entry => entry.Message is not null && entry.Project is not null && state.StillHolds(entry)).ToList();
+        // A project that failed is listed for as long as one of its errors is.
+        kept.RemoveAll(entry => entry.IsProject && !kept.Any(other => !other.IsProject && !other.IsWarning &&
+            (other.Projects ?? []).Contains(entry.Project, StringComparer.OrdinalIgnoreCase)));
+        if (kept.Count == 0)
+            return;
+        ErrorList.ItemsSource ??= problems;
+        problemsSince = state.Saved;
+        var first = 0;
+        foreach (var entry in kept)
+        {
+            var problem = new BuildProblem(entry.IsProject, entry.Code ?? "", entry.Message, entry.Project, entry.File, entry.Line, entry.Column)
+            {
+                IsWarning = entry.IsWarning, Projects = entry.Projects ?? []
+            };
+            // The projects that failed go first, before the rows of projects that could not be read.
+            if (entry.IsProject)
+                problems.Insert(first++, problem);
+            else
+                problems.Add(problem);
+        }
+        ShowProblemSummary();
+    }
+
+    // When the list was begun, which is when the build it is of began: a file written after
+    // that is not the one the build read.
+    private DateTime problemsSince = DateTime.UtcNow;
+
     private void ResetProblems()
     {
+        problemsSince = DateTime.UtcNow;
         problems.Clear();
         failedProjects.Clear();
         problemRows.Clear();

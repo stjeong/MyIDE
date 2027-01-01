@@ -96,6 +96,9 @@ public partial class MainWindow
             // The keys of the extensions, also the second of two.
             if (HandleExtensionKey(editor, e))
                 return;
+            // Ctrl+K, C: what is selected to a comment and back.
+            if (HandleCommentKey(editor, path, e))
+                return;
             if (e.Key == Key.Delete && modifiers == ModifierKeys.None && JoinBlankLine(editor))
                 e.Handled = true;
             else if (e.Key == Key.G && modifiers == ModifierKeys.Control)

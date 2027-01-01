@@ -33,7 +33,7 @@ internal sealed class SelectionMatches : IBackgroundRenderer
         var selection = editor.TextArea.Selection;
         var text = selection.IsEmpty || selection.IsMultiline || selection.Segments.Count() != 1 ? "" : selection.GetText();
         // Blank text, and a selection too long to be a name or phrase, mark nothing.
-        if (string.IsNullOrWhiteSpace(text) || text.Length > 200 || text.Contains('\n'))
+        if (string.IsNullOrWhiteSpace(text) || text.Length < 2 || text.Length > 200 || text.Contains('\n'))
             text = "";
         if (text == wanted)
             return;
